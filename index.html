@@ -933,12 +933,15 @@
       },
 
       headers(extra = {}) {
-        return {
+        const h = {
           "apikey": SUPABASE_KEY,
-          "Authorization": `Bearer ${SUPABASE_KEY}`,
           "Content-Type": "application/json",
           ...extra
         };
+        if (String(SUPABASE_KEY || "").startsWith("eyJ")) {
+          h["Authorization"] = `Bearer ${SUPABASE_KEY}`;
+        }
+        return h;
       },
 
       async syncCollectionToCloud(collectionName) {
@@ -961,48 +964,51 @@
               body: JSON.stringify(rows)
             });
             if (!writeRes.ok) {
-              console.warn(`Supabase skryf-fout vir ${collectionName}:`, await writeRes.text());
-              showToast(`Kon nie ${collectionName} op Supabase stoor nie.`, true);
+              const errBody = await writeRes.text();
+              console.warn(`Supabase skryf-fout (${writeRes.status}) vir ${collectionName}:`, errBody);
+              showToast(`Supabase ${writeRes.status} (${collectionName}): ${errBody.slice(0, 90)}`, true);
               return false;
             }
           }
 
           const activeIds = new Set(items.map(i => String(i.id)));
-          const readRes = await fetch(`${this.endpoint}?select=collection,id`, {
+          const readRes = await fetch(`${this.endpoint}?select=collection,id&collection=eq.${encodeURIComponent(collectionName)}`, {
             headers: this.headers()
           });
           if (readRes.ok) {
-            const allRows = await readRes.json();
-            if (Array.isArray(allRows)) {
-              const toDelete = allRows
-                .filter(r => r.collection === collectionName)
+            const colRows = await readRes.json();
+            if (Array.isArray(colRows)) {
+              const toDelete = colRows
                 .map(r => String(r.id))
                 .filter(id => !activeIds.has(id));
 
               if (toDelete.length > 0) {
-                const encodedIds = toDelete.map(id => `"${encodeURIComponent(id)}"`).join(",");
+                const encodedIds = toDelete.map(id => `"${id.replace(/"/g, "")}"`).join(",");
                 const delUrl = `${this.endpoint}?collection=eq.${encodeURIComponent(collectionName)}&id=in.(${encodedIds})`;
                 const delRes = await fetch(delUrl, {
                   method: "DELETE",
                   headers: this.headers({ "Prefer": "return=representation" })
                 });
                 if (!delRes.ok) {
-                  console.warn(`Supabase verwyder-fout vir ${collectionName}:`, await delRes.text());
+                  console.warn(`Supabase verwyder-fout (${delRes.status}) vir ${collectionName}:`, await delRes.text());
                 }
               }
             }
           }
           return true;
         } catch (err) {
-          console.warn(`Direkte Supabase-sinkronisering vir ${collectionName} het gefaal:`, err);
-          showToast(`Netwerkfout by stoor op Supabase (${collectionName}).`, true);
+          console.warn(`Netwerkfout vir ${collectionName}:`, err);
+          showToast(`Netwerkfout by stoor (${collectionName}).`, true);
           return false;
         }
       },
 
       async syncAllToCloud() {
         if (!this.enabled) return false;
-        const results = await Promise.all(COLLECTIONS.map(col => this.syncCollectionToCloud(col)));
+        const results = [];
+        for (const col of COLLECTIONS) {
+          results.push(await this.syncCollectionToCloud(col));
+        }
         return results.every(Boolean);
       },
 
@@ -1013,7 +1019,8 @@
             headers: this.headers()
           });
           if (!res.ok) {
-            console.warn("Kon nie direk vanaf Supabase lees nie:", res.status);
+            const errTxt = await res.text();
+            console.warn("Kon nie vanaf Supabase lees nie:", res.status, errTxt);
             return false;
           }
           const data = await res.json();
@@ -1038,7 +1045,7 @@
           if (typeof normalizeClassifiedAuthors === "function") state.classifiedAuthors = normalizeClassifiedAuthors(state.classifiedAuthors);
           return true;
         } catch (err) {
-          console.warn("Kon nie data direk vanaf Supabase laai nie:", err);
+          console.warn("Kon nie data vanaf Supabase laai nie:", err);
           return false;
         }
       }
@@ -1048,8 +1055,6 @@
       if (!DataLayer?.enabled) return;
       if (Array.isArray(collectionsToSync) && collectionsToSync.length > 0) {
         collectionsToSync.forEach(col => DataLayer.syncCollectionToCloud(col));
-      } else {
-        DataLayer.syncAllToCloud();
       }
     }
 
@@ -1115,7 +1120,6 @@
         ui.searchQuery = extra.searchQuery;
         ui.dirCategory = 'ALL';
       }
-      saveState();
       window.scrollTo({ top: 0, behavior: 'smooth' });
       render();
     }
@@ -2618,7 +2622,7 @@
           if (Array.isArray(imported.events)) state.events = imported.events;
           if (Array.isArray(imported.jobs)) state.jobs = imported.jobs;
 
-          saveState();
+          saveState(COLLECTIONS);
           showToast(`Backup suksesvol ingelaai (${state.accounts.length} besighede)!`);
           renderAdminPanel();
         } catch (err) {
@@ -2631,7 +2635,7 @@
     function executeAdminReset() {
       state = JSON.parse(JSON.stringify(DEFAULT_STATE));
       ui.adminResetConfirm = false;
-      saveState();
+      saveState(COLLECTIONS);
       showToast("Data is teruggestel na verstek.");
       renderAdminPanel();
     }
@@ -3953,378 +3957,359 @@
     // --- BLADSY 3B: GEMEENSKAPSHUB ---
     function renderPage3B() {
       const pendingCount = state.pendingAds.length;
-      const adminWaUrl = getAdminWhatsAppUrl(
-        `Hallo Administrateur, ek wil graag navraag doen of 'n voorstel/klagte stuur oor ${t('appTitle')}.`
-      );
-
       return `
-        <div class="flex-1 flex flex-col bg-[#F8FAFC] pb-6">
-          <header class="bg-[#1B4332] text-white px-4 pt-4 pb-5 rounded-b-3xl shadow-md space-y-3.5 sticky top-0 z-20">
+        <div class="flex-1 flex flex-col bg-[#F8FAFC]">
+          <header class="bg-[#1B4332] text-white px-4 pt-4 pb-4 rounded-b-3xl shadow-md space-y-3 sticky top-0 z-20">
             <div class="flex items-center justify-between gap-2">
               <button onclick="navigate('2')" class="inline-flex items-center gap-1 text-xs font-semibold bg-white/15 hover:bg-white/25 px-3 py-2 rounded-xl">
                 <i data-lucide="arrow-left" class="w-4 h-4"></i>
                 <span>${t('back')}</span>
               </button>
+              <span class="text-sm font-extrabold tracking-tight truncate">${t('hubTitle')}</span>
               <div class="flex items-center gap-1.5">
-                <a href="${adminWaUrl}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-xs font-bold bg-emerald-500 hover:bg-emerald-600 text-white px-2.5 py-2 rounded-xl">
-                  <i data-lucide="message-circle" class="w-3.5 h-3.5"></i>
-                  <span>Admin</span>
-                </a>
-                <button onclick="openAdminPanel()" class="inline-flex items-center gap-1 text-xs font-bold ${pendingCount > 0 ? 'bg-amber-400 text-slate-950' : 'bg-black/25 text-amber-300'} px-2.5 py-2 rounded-xl">
+                <button onclick="openAdminPanel()" class="inline-flex items-center gap-1 text-xs font-bold ${pendingCount > 0 ? 'bg-amber-400 text-slate-950' : 'text-amber-300 bg-black/25 hover:bg-black/40'} px-2.5 py-2 rounded-xl">
                   <i data-lucide="lock" class="w-3.5 h-3.5"></i>
-                  <span>${pendingCount > 0 ? pendingCount : 'PIN'}</span>
+                  <span>Admin${pendingCount > 0 ? ` (${pendingCount})` : ''}</span>
                 </button>
-                <button onclick="navigate('3C')" class="inline-flex items-center gap-1 text-xs font-extrabold bg-red-600 hover:bg-red-700 text-white px-3 py-2 rounded-xl shadow-xs">
+                <button onclick="navigate('3C')" class="inline-flex items-center gap-1 text-xs font-extrabold bg-red-600 hover:bg-red-700 px-3 py-2 rounded-xl shadow-xs">
                   <i data-lucide="phone-call" class="w-3.5 h-3.5"></i>
                   <span>${t('emergencyBtnShort')}</span>
                 </button>
               </div>
             </div>
 
-            <div class="flex items-center justify-between">
-              <h1 onclick="handleSecretTitleTap()" class="text-xl font-extrabold tracking-tight cursor-pointer select-none">
-                ${t('hubTitle')}
-              </h1>
-              <button onclick="navigate('3A', { p3aMode: 'register_menu' })" class="text-xs font-bold bg-amber-400 text-slate-950 px-3 py-1.5 rounded-xl flex items-center gap-1">
-                <i data-lucide="plus" class="w-3.5 h-3.5"></i>
-                <span>Plaas</span>
-              </button>
-            </div>
-
-            <div class="relative">
-              <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+            <div class="relative flex items-center">
+              <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 pointer-events-none"></i>
               <input
                 type="text"
                 id="hub-search-input"
                 value="${escapeHTML(ui.searchQuery)}"
                 oninput="ui.searchQuery=this.value; render();"
                 placeholder="${t('searchPlaceholder')}"
-                class="w-full pl-10 pr-9 py-3 rounded-2xl bg-white text-slate-900 placeholder-slate-400 text-sm font-medium focus:outline-none shadow-xs"
+                class="w-full pl-10 pr-9 py-2.5 rounded-2xl bg-white text-slate-900 placeholder-slate-400 text-sm focus:outline-none shadow-inner"
               />
               ${ui.searchQuery ? `
-                <button onclick="ui.searchQuery=''; render();" class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700">
+                <button onclick="ui.searchQuery=''; render();" class="absolute right-3 text-slate-400 hover:text-slate-700">
                   <i data-lucide="x-circle" class="w-4 h-4"></i>
                 </button>
               ` : ''}
             </div>
 
-            <div class="flex gap-1.5 overflow-x-auto no-scrollbar pt-1">
+            <div class="flex gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
               ${[
-                { id: 'directory', label: t('tabDirectory'), icon: 'store' },
-                { id: 'classifieds', label: t('tabClassifieds'), icon: 'tag' },
-                { id: 'events', label: t('tabEvents'), icon: 'calendar' },
-                { id: 'jobs', label: t('tabJobs'), icon: 'briefcase' },
-                { id: 'towninfo', label: t('tabTownInfo'), icon: 'info' }
+                { k: 'directory', l: t('tabDirectory'), ic: 'store' },
+                { k: 'classifieds', l: t('tabClassifieds'), ic: 'tag' },
+                { k: 'events', l: t('tabEvents'), ic: 'calendar' },
+                { k: 'jobs', l: t('tabJobs'), ic: 'briefcase' },
+                { k: 'towninfo', l: t('tabTownInfo'), ic: 'info' }
               ].map(tab => `
-                <button onclick="ui.p3bTab='${tab.id}'; render();" class="px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap flex items-center gap-1.5 transition-all ${ui.p3bTab === tab.id ? 'bg-white text-[#1B4332] shadow-xs' : 'bg-white/10 text-emerald-100 hover:bg-white/20'}">
-                  <i data-lucide="${tab.icon}" class="w-3.5 h-3.5"></i>
-                  <span>${tab.label}</span>
+                <button onclick="ui.p3bTab='${tab.k}'; render();" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold shrink-0 transition-all ${ui.p3bTab === tab.k ? 'bg-amber-400 text-slate-950 shadow-xs' : 'bg-white/10 text-emerald-100 hover:bg-white/20'}">
+                  <i data-lucide="${tab.ic}" class="w-3.5 h-3.5"></i>
+                  <span>${tab.l}</span>
                 </button>
               `).join('')}
             </div>
           </header>
 
-          <div class="px-4 pt-4 space-y-5 flex-1">
+          <div class="p-4 space-y-5 flex-1">
+            ${state.promos.length > 0 && ui.p3bTab === 'directory' && !ui.searchQuery ? `
+              <section class="space-y-2">
+                <div class="flex items-center justify-between px-1">
+                  <h2 class="text-xs font-extrabold uppercase tracking-wider text-amber-800 flex items-center gap-1.5">
+                    <i data-lucide="sparkles" class="w-3.5 h-3.5 text-amber-600"></i>
+                    <span>${t('featuredSpecials')}</span>
+                  </h2>
+                </div>
+                <div class="flex gap-3 overflow-x-auto no-scrollbar pb-1">
+                  ${state.promos.map(pr => {
+                    const hasFileDoc = Boolean(pr.attachmentUrl && !pr.attachmentIsImage);
+                    return `
+                      <div class="min-w-[270px] max-w-[290px] bg-gradient-to-br from-slate-900 to-[#1B4332] text-white rounded-2xl p-3.5 shadow-md shrink-0 flex flex-col justify-between space-y-2.5">
+                        <div class="space-y-1.5">
+                          <div class="flex items-center justify-between gap-2">
+                            <span class="text-[10px] font-extrabold uppercase tracking-wider bg-amber-400 text-slate-950 px-2 py-0.5 rounded-full">
+                              ${pr.tier === 'monthly' ? t('paidAdMonthlyTag') : t('paidAdWeeklyTag')}
+                            </span>
+                            <span class="text-[11px] text-emerald-200 font-semibold truncate">${escapeHTML(pr.bizName)}</span>
+                          </div>
+                          <h3 class="text-sm font-extrabold leading-snug">${escapeHTML(pr.title)}</h3>
+                          <p class="text-xs text-emerald-100/90 line-clamp-2">${escapeHTML(pr.desc)}</p>
+                          ${hasFileDoc ? `
+                            <a href="${pr.attachmentUrl}" download="${escapeHTML(pr.attachmentName || 'advertensie-bylae')}" class="inline-flex items-center gap-1 text-[11px] font-bold bg-white/15 hover:bg-white/25 text-amber-200 px-2.5 py-1 rounded-lg">
+                              <i data-lucide="paperclip" class="w-3 h-3"></i>
+                              <span class="truncate max-w-[190px]">${escapeHTML(pr.attachmentName || 'Aanhangsel')}</span>
+                            </a>
+                          ` : ''}
+                        </div>
+                        <a href="${formatWhatsAppUrl(pr.whatsapp, `Hallo, ek sien julle special "${pr.title}" op Lichtenburg Gids!`)}" target="_blank" rel="noopener noreferrer" class="w-full py-2 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1.5">
+                          <i data-lucide="message-circle" class="w-3.5 h-3.5"></i>
+                          <span>${t('whatsapp')}</span>
+                        </a>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              </section>
+            ` : ''}
+
             ${ui.p3bTab === 'directory' ? renderTabDirectory() : ''}
             ${ui.p3bTab === 'classifieds' ? renderTabClassifieds() : ''}
             ${ui.p3bTab === 'events' ? renderTabEvents() : ''}
             ${ui.p3bTab === 'jobs' ? renderTabJobs() : ''}
             ${ui.p3bTab === 'towninfo' ? renderTabTownInfo() : ''}
-
-            <div class="pt-3 border-t border-slate-200 flex items-center justify-between text-xs text-slate-500">
-              <button onclick="openTermsModal()" class="font-bold text-slate-600 hover:text-slate-900 underline">
-                ${t('termsBtn')}
-              </button>
-              <a href="${adminWaUrl}" target="_blank" rel="noopener noreferrer" class="font-bold text-emerald-700 hover:text-emerald-900 underline">
-                ${t('contactAdminPage2')}
-              </a>
-            </div>
           </div>
         </div>
       `;
     }
 
     function renderTabDirectory() {
-      const approvedPromos = state.promos.filter(p => !p.status || p.status === 'approved');
-      const isSearching = Boolean(ui.searchQuery.trim());
-
-      const filteredBiz = state.accounts.filter(biz => {
-        const matchedCat = getBusinessCategoryItem(biz.category);
-        const catMatch = isSearching
-          ? true
-          : (ui.dirCategory === 'ALL' || biz.category === ui.dirCategory || (matchedCat && matchedCat.key === ui.dirCategory));
-
-        const searchMatch = matchesMultiWordQuery(ui.searchQuery, [
-          biz.name,
-          biz.category,
-          getBusinessCategoryLabel(biz.category),
-          biz.description,
-          biz.keywords || '',
-          biz.address
+      const hasSearch = Boolean(ui.searchQuery.trim());
+      const filtered = state.accounts.filter(acc => {
+        const matchesCat = hasSearch || ui.dirCategory === 'ALL' || acc.category === ui.dirCategory;
+        const matchesQ = matchesMultiWordQuery(ui.searchQuery, [
+          acc.name,
+          acc.category,
+          getBusinessCategoryLabel(acc.category),
+          acc.description,
+          acc.keywords || '',
+          acc.address
         ]);
-        return catMatch && searchMatch;
+        return matchesCat && matchesQ;
       });
 
       return `
-        <div class="space-y-5">
-          ${approvedPromos.length > 0 && !isSearching ? `
-            <section class="space-y-2.5">
-              <div class="flex items-center justify-between">
-                <h2 class="text-xs font-extrabold uppercase tracking-wider text-amber-800 flex items-center gap-1.5">
-                  <i data-lucide="sparkles" class="w-4 h-4 text-amber-500"></i>
-                  <span>${t('featuredSpecials')}</span>
-                </h2>
-              </div>
-              <div class="flex gap-3 overflow-x-auto no-scrollbar pb-1">
-                ${approvedPromos.map(pr => `
-                  <div class="min-w-[275px] max-w-[275px] bg-gradient-to-br from-amber-50 to-white border-2 border-amber-300 rounded-2xl p-3.5 shadow-xs flex flex-col justify-between shrink-0">
-                    <div>
-                      <div class="flex items-center justify-between gap-2 mb-1.5">
-                        <span class="bg-amber-400 text-slate-950 text-[10px] font-black px-2 py-0.5 rounded-full">
-                          ${pr.tier === 'monthly' ? t('paidAdMonthlyTag') : t('paidAdWeeklyTag')}
-                        </span>
-                        <span class="text-[11px] font-bold text-slate-500 truncate">${escapeHTML(pr.bizName)}</span>
-                      </div>
-                      ${pr.photo ? `
-                        <img src="${pr.photo}" alt="${escapeHTML(pr.title)}" class="w-full h-24 object-cover rounded-xl mb-2 border border-amber-200" />
-                      ` : ''}
-                      <h3 class="text-sm font-extrabold text-slate-900 leading-snug">${escapeHTML(pr.title)}</h3>
-                      <p class="text-xs text-slate-600 mt-1 line-clamp-2">${escapeHTML(pr.desc)}</p>
-                    </div>
-                    <a href="${formatWhatsAppUrl(pr.whatsapp, `Hallo ${pr.bizName}, ek sien julle special op die Lichtenburg Gids: ${pr.title}`)}" target="_blank" rel="noopener noreferrer" onclick="trackStat('${pr.bizId}', 'whatsapps')" class="mt-3 w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5">
-                      <i data-lucide="message-circle" class="w-3.5 h-3.5"></i>
-                      <span>${t('whatsapp')}</span>
-                    </a>
-                  </div>
-                `).join('')}
-              </div>
-            </section>
-          ` : ''}
-
-          ${isSearching ? `
-            <div class="bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2 text-xs font-bold text-emerald-950 flex items-center justify-between">
-              <span>🔍 ${t('searchMatchAllCats')}: "<strong>${escapeHTML(ui.searchQuery)}</strong>"</span>
-              <button onclick="ui.searchQuery=''; render();" class="text-emerald-800 underline ml-2">Wis</button>
+        <div class="space-y-3">
+          ${hasSearch ? `
+            <div class="bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+              <span class="text-xs font-bold text-emerald-950">🔍 ${t('searchMatchAllCats')}: "<strong>${escapeHTML(ui.searchQuery)}</strong>"</span>
+              <button onclick="ui.searchQuery=''; render();" class="text-xs font-extrabold text-emerald-800 underline shrink-0">${t('showAll')}</button>
             </div>
           ` : `
-            <div class="flex gap-2 overflow-x-auto no-scrollbar pb-1">
-              <button onclick="ui.dirCategory='ALL'; render();" class="px-3.5 py-2 rounded-full text-xs font-bold whitespace-nowrap border ${ui.dirCategory === 'ALL' ? 'bg-[#1B4332] text-white border-[#1B4332]' : 'bg-white text-slate-700 border-slate-300'}">
+            <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
+              <button onclick="ui.dirCategory='ALL'; render();" class="px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 border ${ui.dirCategory === 'ALL' ? 'bg-[#1B4332] text-white border-[#1B4332]' : 'bg-white text-slate-700 border-slate-200'}">
                 ${t('filterAll')}
               </button>
               ${BUSINESS_CATEGORY_ITEMS.map(c => `
-                <button onclick="ui.dirCategory='${c.key}'; render();" class="px-3.5 py-2 rounded-full text-xs font-bold whitespace-nowrap border ${ui.dirCategory === c.key ? 'bg-[#1B4332] text-white border-[#1B4332]' : 'bg-white text-slate-700 border-slate-300'}">
+                <button onclick="ui.dirCategory='${c.af}'; render();" class="px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 border ${ui.dirCategory === c.af ? 'bg-[#1B4332] text-white border-[#1B4332]' : 'bg-white text-slate-700 border-slate-200'}">
                   ${escapeHTML(c[state.lang] || c.af)}
                 </button>
               `).join('')}
             </div>
           `}
 
-          <div class="space-y-3.5">
-            ${filteredBiz.length === 0 ? `
-              <div class="bg-white border border-slate-200 rounded-3xl p-8 text-center space-y-2">
-                <i data-lucide="search-x" class="w-10 h-10 text-slate-300 mx-auto"></i>
-                <p class="text-sm font-bold text-slate-700">${t('noBizFound')} "${escapeHTML(ui.searchQuery)}"</p>
-                <p class="text-xs text-slate-500">${t('tryAnotherKeyword')}</p>
-                <button onclick="ui.searchQuery=''; ui.dirCategory='ALL'; render();" class="mt-2 px-4 py-2 rounded-xl bg-[#1B4332] text-white text-xs font-bold">
-                  ${t('showAll')}
-                </button>
-              </div>
-            ` : filteredBiz.map(biz => {
-              const isUnclaimed = biz.isClaimed === false;
-              return `
-                <div class="bg-white border ${biz.isFeatured ? 'border-amber-400 ring-1 ring-amber-300' : 'border-slate-200'} rounded-2xl p-4 shadow-xs space-y-3">
-                  <div class="flex gap-3.5">
-                    <img src="${biz.photo || PRESET_PHOTOS[0].url}" alt="${escapeHTML(biz.name)}" class="w-20 h-20 rounded-2xl object-cover border border-slate-200 shrink-0" />
-                    <div class="flex-1 min-w-0">
-                      <div class="flex items-center gap-1.5 flex-wrap mb-1">
-                        <span class="text-[10px] font-bold uppercase tracking-wider text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-md">
-                          ${escapeHTML(getBusinessCategoryLabel(biz.category))}
-                        </span>
-                        ${biz.isFeatured ? `<span class="text-[10px] font-black bg-amber-400 text-slate-950 px-2 py-0.5 rounded-md">${t('featuredBadge')}</span>` : ''}
-                        ${biz.isEmergencyEnabled && biz.isOnDuty ? `<span class="text-[10px] font-extrabold bg-emerald-600 text-white px-2 py-0.5 rounded-md">${t('onDutyBadge')}</span>` : ''}
-                      </div>
-                      <h3 class="text-base font-extrabold text-slate-900 leading-snug">${escapeHTML(biz.name)}</h3>
-                      <p class="text-xs text-slate-500 flex items-center gap-1 mt-0.5 truncate">
-                        <i data-lucide="map-pin" class="w-3.5 h-3.5 text-slate-400 shrink-0"></i>
-                        <span>${escapeHTML(biz.address)}</span>
-                      </p>
-                      ${isUnclaimed ? `
-                        <button onclick="openClaimModal('${biz.id}')" class="mt-1.5 inline-flex items-center gap-1 text-[11px] font-extrabold text-amber-800 bg-amber-100 hover:bg-amber-200 px-2.5 py-1 rounded-lg">
-                          <i data-lucide="shield-check" class="w-3.5 h-3.5"></i>
-                          <span>${t('claimBadge')}</span>
-                        </button>
-                      ` : ''}
+          ${filtered.length === 0 ? `
+            <div class="bg-white border border-slate-200 rounded-2xl p-6 text-center space-y-2">
+              <i data-lucide="search-x" class="w-8 h-8 text-slate-400 mx-auto"></i>
+              <p class="text-sm font-bold text-slate-800">${t('noBizFound')} "${escapeHTML(ui.searchQuery)}"</p>
+              <p class="text-xs text-slate-500">${t('tryAnotherKeyword')}</p>
+              <button onclick="ui.searchQuery=''; ui.dirCategory='ALL'; render();" class="mt-2 px-4 py-2 rounded-xl bg-[#1B4332] text-white text-xs font-bold">
+                ${t('showAll')}
+              </button>
+            </div>
+          ` : filtered.map(biz => {
+            const showClaim = biz.isClaimed === false;
+            return `
+              <div class="bg-white border ${biz.isFeatured ? 'border-amber-400 ring-1 ring-amber-300' : 'border-slate-200'} rounded-2xl p-4 shadow-xs space-y-3">
+                <div class="flex items-start gap-3">
+                  <img src="${biz.photo || PRESET_PHOTOS[0].url}" alt="${escapeHTML(biz.name)}" class="w-16 h-16 rounded-2xl object-cover border border-slate-100 shrink-0" />
+                  <div class="flex-1 min-w-0">
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                      ${biz.isFeatured ? `<span class="bg-amber-400 text-slate-950 text-[10px] font-black px-2 py-0.5 rounded-full">${t('featuredBadge')}</span>` : ''}
+                      ${biz.isEmergencyEnabled && biz.isOnDuty ? `<span class="bg-emerald-100 text-emerald-800 text-[10px] font-extrabold px-2 py-0.5 rounded-full">● ${t('onDutyBadge')}</span>` : ''}
+                      ${showClaim ? `<button onclick="openClaimModal('${biz.id}')" class="bg-amber-100 hover:bg-amber-200 text-amber-950 text-[10px] font-extrabold px-2 py-0.5 rounded-full underline">${t('claimBadge')}</button>` : ''}
                     </div>
-                  </div>
-
-                  <p class="text-xs text-slate-700 leading-relaxed line-clamp-2">
-                    ${escapeHTML(biz.description)}
-                  </p>
-
-                  <div class="grid grid-cols-3 gap-2 pt-1">
-                    <a href="tel:${escapeHTML(biz.phone)}" onclick="trackStat('${biz.id}', 'calls')" class="py-3 px-2 rounded-xl bg-[#1B4332] hover:bg-emerald-900 text-white text-xs font-bold flex items-center justify-center gap-1.5">
-                      <i data-lucide="phone" class="w-3.5 h-3.5"></i>
-                      <span>${t('callNow')}</span>
-                    </a>
-                    ${biz.whatsapp ? `
-                      <a href="${formatWhatsAppUrl(biz.whatsapp, `Hallo ${biz.name}, ek het julle op die Lichtenburg Gids gevind.`)}" target="_blank" rel="noopener noreferrer" onclick="trackStat('${biz.id}', 'whatsapps')" class="py-3 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5">
-                        <i data-lucide="message-circle" class="w-3.5 h-3.5"></i>
-                        <span>${t('whatsapp')}</span>
-                      </a>
-                    ` : `<div></div>`}
-                    <button onclick="openBizDetail('${biz.id}')" class="py-3 px-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center justify-center gap-1">
-                      <span>${t('moreInfo')}</span>
-                    </button>
-                  </div>
-
-                  <div class="pt-1 border-t border-slate-100 flex justify-end">
-                    <button onclick="openReportWrongInfoModal('${biz.id}')" class="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-red-700">
-                      <i data-lucide="flag" class="w-3 h-3"></i>
-                      <span>${t('reportWrongInfo')}</span>
-                    </button>
+                    <h3 class="text-base font-extrabold text-slate-900 leading-snug mt-0.5">${escapeHTML(biz.name)}</h3>
+                    <p class="text-[11px] font-semibold text-[#1B4332]">${escapeHTML(getBusinessCategoryLabel(biz.category))}</p>
+                    <p class="text-[11px] text-slate-500 truncate mt-0.5">
+                      <i data-lucide="map-pin" class="w-3 h-3 inline mr-0.5"></i>${escapeHTML(biz.address)}
+                    </p>
                   </div>
                 </div>
-              `;
-            })}
-          </div>
+
+                <p class="text-xs text-slate-700 leading-relaxed">${escapeHTML(biz.description)}</p>
+
+                <div class="grid grid-cols-2 gap-2 pt-1">
+                  <a href="tel:${escapeHTML(biz.phone)}" onclick="trackStat('${biz.id}', 'calls')" class="py-3 px-3 rounded-xl bg-[#1B4332] hover:bg-emerald-900 text-white font-bold text-xs flex items-center justify-center gap-1.5">
+                    <i data-lucide="phone" class="w-4 h-4"></i>
+                    <span>${t('callNow')}</span>
+                  </a>
+                  ${biz.whatsapp ? `
+                    <a href="${formatWhatsAppUrl(biz.whatsapp, `Hallo ${biz.name}, ek het julle op Lichtenburg Gids gevind.`)}" target="_blank" rel="noopener noreferrer" onclick="trackStat('${biz.id}', 'whatsapps')" class="py-3 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5">
+                      <i data-lucide="message-circle" class="w-4 h-4"></i>
+                      <span>${t('whatsapp')}</span>
+                    </a>
+                  ` : `
+                    <button onclick="openBizDetail('${biz.id}')" class="py-3 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center justify-center gap-1.5">
+                      <i data-lucide="info" class="w-4 h-4"></i>
+                      <span>${t('moreInfo')}</span>
+                    </button>
+                  `}
+                </div>
+
+                <div class="flex items-center justify-between pt-1 border-t border-slate-100 text-[11px]">
+                  <button onclick="openBizDetail('${biz.id}')" class="font-bold text-[#1B4332] hover:underline flex items-center gap-1">
+                    <span>${t('moreInfo')}</span>
+                    <i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
+                  </button>
+                  <button onclick="openReportModal('${biz.id}', '${escapeHTML(biz.name)}')" class="text-slate-400 hover:text-red-600 font-medium flex items-center gap-1">
+                    <i data-lucide="flag" class="w-3 h-3"></i>
+                    <span>${t('reportWrongInfo')}</span>
+                  </button>
+                </div>
+              </div>
+            `;
+          }).join('')}
         </div>
       `;
     }
 
     function renderTabClassifieds() {
-      const list = state.classifieds.filter(c => {
-        const subMatch = ui.classifiedFilter === 'ALL' || c.subCat === ui.classifiedFilter;
-        const qMatch = matchesMultiWordQuery(ui.searchQuery, [c.title, c.text, c.authorName, getSubCatLabel(c.subCat)]);
-        return subMatch && qMatch;
+      const fortyEightHoursMs = 48 * 60 * 60 * 1000;
+      const activeAds = state.classifieds.filter(c => (Date.now() - c.createdAt) < fortyEightHoursMs);
+
+      const filtered = activeAds.filter(c => {
+        const matchesSub = ui.classifiedFilter === 'ALL' || c.subCat === ui.classifiedFilter;
+        const matchesQ = matchesMultiWordQuery(ui.searchQuery, [
+          c.title,
+          c.text,
+          c.authorName,
+          getSubCatLabel(c.subCat)
+        ]);
+        return matchesSub && matchesQ;
       });
 
       return `
-        <div class="space-y-4">
+        <div class="space-y-3">
           <div class="bg-blue-50 border border-blue-200 rounded-2xl p-3.5 flex items-center justify-between gap-3">
             <div class="text-xs text-blue-950">
-              <strong class="font-extrabold block">${t('tier1Title')}</strong>
+              <span class="font-extrabold block">${t('tier1Title')}</span>
               <span>${t('tier1Desc')}</span>
             </div>
-            <button onclick="navigate('3A', { p3aMode: 'form_quick', classifiedTabMode: 'new' })" class="px-3.5 py-2.5 rounded-xl bg-blue-700 text-white text-xs font-bold shrink-0">
+            <button onclick="navigate('3A', { p3aMode: 'form_quick' })" class="px-3.5 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold text-xs shrink-0">
               + Plaas
             </button>
           </div>
 
           <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
-            <button onclick="ui.classifiedFilter='ALL'; render();" class="px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap border ${ui.classifiedFilter === 'ALL' ? 'bg-blue-800 text-white border-blue-800' : 'bg-white text-slate-700 border-slate-300'}">
+            <button onclick="ui.classifiedFilter='ALL'; render();" class="px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 border ${ui.classifiedFilter === 'ALL' ? 'bg-blue-700 text-white border-blue-700' : 'bg-white text-slate-700 border-slate-200'}">
               ${t('filterAll')}
             </button>
             ${CLASSIFIED_SUBCAT_KEYS.map(key => `
-              <button onclick="ui.classifiedFilter='${key}'; render();" class="px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap border ${ui.classifiedFilter === key ? 'bg-blue-800 text-white border-blue-800' : 'bg-white text-slate-700 border-slate-300'}">
+              <button onclick="ui.classifiedFilter='${key}'; render();" class="px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 border ${ui.classifiedFilter === key ? 'bg-blue-700 text-white border-blue-700' : 'bg-white text-slate-700 border-slate-200'}">
                 ${escapeHTML(getSubCatLabel(key))}
               </button>
             `).join('')}
           </div>
 
-          ${list.length === 0 ? `
+          ${filtered.length === 0 ? `
             <div class="bg-white border border-slate-200 rounded-2xl p-6 text-center text-xs text-slate-500">
-              Geen kleinadvertensies in hierdie afdeling gevind nie.
+              Geen aktiewe kleinadvertensies in hierdie afdeling nie.
             </div>
-          ` : list.map(c => `
-            <div class="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs space-y-3">
-              <div class="flex items-center justify-between text-[11px]">
-                <span class="font-bold text-blue-800 bg-blue-50 px-2.5 py-0.5 rounded-md">${escapeHTML(getSubCatLabel(c.subCat))}</span>
-                <span class="text-slate-400 font-medium">${getRemaining48hText(c.createdAt)}</span>
-              </div>
-              <h3 class="text-base font-extrabold text-slate-900">${escapeHTML(c.title)}</h3>
-              <p class="text-xs text-slate-700 leading-relaxed">${escapeHTML(c.text)}</p>
-              ${c.photo ? `<img src="${c.photo}" alt="Foto" class="w-full h-40 object-cover rounded-xl border border-slate-200" />` : ''}
-              ${!c.attachmentIsImage && c.attachmentUrl ? `
-                <a href="${c.attachmentUrl}" download="${escapeHTML(c.attachmentName || 'aanhangsel')}" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-800">
-                  <i data-lucide="file-down" class="w-4 h-4 text-blue-700"></i>
-                  <span>${escapeHTML(c.attachmentName || 'Laai aangehegte lêer af')}</span>
-                </a>
-              ` : ''}
-              <div class="flex items-center justify-between pt-2 border-t border-slate-100">
-                <span class="text-xs font-bold text-slate-600">${escapeHTML(c.authorName)}</span>
-                <div class="flex gap-2">
-                  <a href="tel:${escapeHTML(c.phone)}" class="py-2.5 px-3.5 rounded-xl bg-slate-900 text-white text-xs font-bold flex items-center gap-1.5">
-                    <i data-lucide="phone" class="w-3.5 h-3.5"></i>
-                    <span>${t('callNow')}</span>
+          ` : filtered.map(c => {
+            const hasFileDoc = Boolean(c.attachmentUrl && !c.attachmentIsImage);
+            const displayPhoto = (c.attachmentIsImage && c.attachmentUrl) ? c.attachmentUrl : c.photo;
+            return `
+              <div class="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs space-y-2.5">
+                <div class="flex items-center justify-between text-[11px]">
+                  <span class="font-extrabold text-blue-800 bg-blue-50 px-2.5 py-0.5 rounded-full">${escapeHTML(getSubCatLabel(c.subCat))}</span>
+                  <span class="text-slate-400 font-semibold">${getRemaining48hText(c.createdAt)}</span>
+                </div>
+                <h3 class="text-base font-extrabold text-slate-900">${escapeHTML(c.title)}</h3>
+                <p class="text-xs text-slate-700 leading-relaxed">${escapeHTML(c.text)}</p>
+                ${displayPhoto ? `<img src="${displayPhoto}" alt="Foto" class="w-full h-44 object-cover rounded-xl" />` : ''}
+                ${hasFileDoc ? `
+                  <a href="${c.attachmentUrl}" download="${escapeHTML(c.attachmentName || 'bylae')}" class="inline-flex items-center gap-1.5 text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 px-3 py-2 rounded-xl">
+                    <i data-lucide="paperclip" class="w-4 h-4 text-blue-700"></i>
+                    <span>${escapeHTML(c.attachmentName || 'Laai aanhangsel af')}</span>
                   </a>
-                  ${c.whatsapp ? `
-                    <a href="${formatWhatsAppUrl(c.whatsapp, `Hallo ${c.authorName}, ek reageer op jou advertensie: ${c.title}`)}" target="_blank" rel="noopener noreferrer" class="py-2.5 px-3.5 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5">
-                      <i data-lucide="message-circle" class="w-3.5 h-3.5"></i>
-                      <span>${t('whatsapp')}</span>
+                ` : ''}
+                <div class="flex items-center justify-between pt-2 border-t border-slate-100">
+                  <span class="text-xs font-bold text-slate-600">${escapeHTML(c.authorName)}</span>
+                  <div class="flex gap-2">
+                    <a href="tel:${escapeHTML(c.phone)}" class="py-2 px-3.5 rounded-xl bg-slate-900 text-white text-xs font-bold flex items-center gap-1">
+                      <i data-lucide="phone" class="w-3.5 h-3.5"></i>
+                      <span>${t('callNow')}</span>
                     </a>
-                  ` : ''}
+                    ${c.whatsapp ? `
+                      <a href="${formatWhatsAppUrl(c.whatsapp, `Hallo ${c.authorName}, ek reageer op jou advertensie "${c.title}" op Lichtenburg Gids.`)}" target="_blank" rel="noopener noreferrer" class="py-2 px-3.5 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-1">
+                        <i data-lucide="message-circle" class="w-3.5 h-3.5"></i>
+                        <span>${t('whatsapp')}</span>
+                      </a>
+                    ` : ''}
+                  </div>
                 </div>
               </div>
-            </div>
-          `).join('')}
+            `;
+          }).join('')}
         </div>
       `;
     }
 
     function renderTabEvents() {
       const evCats = t('eventCats');
-      const list = state.events.filter(ev => {
-        const catMatch = ui.eventFilter === 'ALL' || ev.cat === ui.eventFilter;
-        const qMatch = matchesMultiWordQuery(ui.searchQuery, [ev.title, ev.venue, ev.desc, ev.date]);
-        return catMatch && qMatch;
+      const filtered = state.events.filter(ev => {
+        const matchesCat = ui.eventFilter === 'ALL' || ev.cat === ui.eventFilter;
+        const matchesQ = matchesMultiWordQuery(ui.searchQuery, [ev.title, ev.venue, ev.desc, ev.date]);
+        return matchesCat && matchesQ;
       });
 
       return `
-        <div class="space-y-4">
-          <div class="flex items-center justify-between">
-            <div class="flex gap-1.5 overflow-x-auto no-scrollbar">
-              <button onclick="ui.eventFilter='ALL'; render();" class="px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap border ${ui.eventFilter === 'ALL' ? 'bg-amber-700 text-white border-amber-700' : 'bg-white text-slate-700 border-slate-300'}">
-                ${t('filterAll')}
-              </button>
-              ${Object.keys(evCats).map(k => `
-                <button onclick="ui.eventFilter='${k}'; render();" class="px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap border ${ui.eventFilter === k ? 'bg-amber-700 text-white border-amber-700' : 'bg-white text-slate-700 border-slate-300'}">
-                  ${evCats[k]}
-                </button>
-              `).join('')}
-            </div>
+        <div class="space-y-3">
+          <div class="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 flex items-center justify-between gap-3">
+            <p class="text-xs text-amber-950 font-semibold">${t('regPath3Desc')}</p>
+            <button onclick="navigate('3A', { p3aMode: 'form_event' })" class="px-3.5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shrink-0">
+              + Plaas
+            </button>
           </div>
 
-          ${list.map(ev => {
-            const pinUrl = formatPinMapUrl(ev.pinLocation, ev.venue);
+          <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
+            <button onclick="ui.eventFilter='ALL'; render();" class="px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 border ${ui.eventFilter === 'ALL' ? 'bg-amber-600 text-white border-amber-600' : 'bg-white text-slate-700 border-slate-200'}">
+              ${t('filterAll')}
+            </button>
+            ${Object.keys(evCats).map(k => `
+              <button onclick="ui.eventFilter='${k}'; render();" class="px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 border ${ui.eventFilter === k ? 'bg-amber-600 text-white border-amber-600' : 'bg-white text-slate-700 border-slate-200'}">
+                ${evCats[k]}
+              </button>
+            `).join('')}
+          </div>
+
+          ${filtered.map(ev => {
+            const mapUrl = formatPinMapUrl(ev.pinLocation, ev.venue);
             return `
               <div class="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs space-y-2.5">
-                <span class="inline-block text-[10px] font-extrabold uppercase bg-amber-100 text-amber-900 px-2.5 py-0.5 rounded-md">
+                <span class="inline-block bg-amber-100 text-amber-900 text-[10px] font-extrabold px-2.5 py-0.5 rounded-full">
                   ${evCats[ev.cat] || ev.cat}
                 </span>
                 <h3 class="text-base font-extrabold text-slate-900">${escapeHTML(ev.title)}</h3>
                 <div class="text-xs text-slate-600 space-y-1">
-                  <p class="flex items-center gap-1.5 font-semibold text-slate-800">
-                    <i data-lucide="calendar" class="w-3.5 h-3.5 text-amber-700"></i>
-                    <span>${escapeHTML(ev.date)} • ${escapeHTML(ev.time)}</span>
-                  </p>
-                  <p class="flex items-center gap-1.5">
-                    <i data-lucide="map-pin" class="w-3.5 h-3.5 text-slate-400"></i>
-                    <span>${escapeHTML(ev.venue)}</span>
-                  </p>
+                  <p><strong class="text-slate-800">Datum &amp; Tyd:</strong> ${escapeHTML(ev.date)} • ${escapeHTML(ev.time)}</p>
+                  <p><strong class="text-slate-800">Plek:</strong> ${escapeHTML(ev.venue)}</p>
                 </div>
-                <p class="text-xs text-slate-700 leading-relaxed pt-1">${escapeHTML(ev.desc)}</p>
+                <p class="text-xs text-slate-700 leading-relaxed">${escapeHTML(ev.desc)}</p>
+
                 ${ev.attachmentIsImage && ev.attachmentUrl ? `
-                  <img src="${ev.attachmentUrl}" alt="${escapeHTML(ev.title)}" class="w-full h-44 object-cover rounded-xl border border-slate-200" />
+                  <img src="${ev.attachmentUrl}" alt="Geleentheid foto" class="w-full h-44 object-cover rounded-xl border border-slate-200" />
                 ` : ''}
-                ${!ev.attachmentIsImage && ev.attachmentUrl ? `
-                  <a href="${ev.attachmentUrl}" download="${escapeHTML(ev.attachmentName || 'geleentheid-leêr')}" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-xs font-bold text-amber-950">
-                    <i data-lucide="file-down" class="w-4 h-4 text-amber-700"></i>
-                    <span>${escapeHTML(ev.attachmentName || 'Laai aangehegte lêer af')}</span>
+                ${ev.attachmentUrl && !ev.attachmentIsImage ? `
+                  <a href="${ev.attachmentUrl}" download="${escapeHTML(ev.attachmentName || 'geleentheid-bylae')}" class="inline-flex items-center gap-1.5 text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-950 border border-amber-200 px-3 py-2 rounded-xl">
+                    <i data-lucide="paperclip" class="w-4 h-4 text-amber-700"></i>
+                    <span>${escapeHTML(ev.attachmentName || 'Laai aanhangsel af')}</span>
                   </a>
                 ` : ''}
-                <div class="flex flex-wrap gap-2 pt-2">
-                  ${pinUrl ? `
-                    <a href="${pinUrl}" target="_blank" rel="noopener noreferrer" class="py-2.5 px-3 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-extrabold flex items-center gap-1.5">
+
+                <div class="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
+                  ${mapUrl ? `
+                    <a href="${mapUrl}" target="_blank" rel="noopener noreferrer" class="py-2 px-3 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-extrabold flex items-center gap-1">
                       <i data-lucide="map-pin" class="w-3.5 h-3.5 text-red-600"></i>
                       <span>${t('openPinMapBtn')}</span>
                     </a>
                   ` : ''}
-                  <a href="tel:${escapeHTML(ev.contact)}" class="flex-1 py-2.5 px-3 rounded-xl bg-slate-900 text-white text-xs font-bold flex items-center justify-center gap-1.5">
+                  <a href="tel:${escapeHTML(ev.contact)}" class="py-2 px-3 rounded-xl bg-slate-900 text-white text-xs font-bold flex items-center gap-1">
                     <i data-lucide="phone" class="w-3.5 h-3.5"></i>
-                    <span>${t('callNow')}</span>
+                    <span>${escapeHTML(ev.contact)}</span>
                   </a>
                   ${ev.whatsapp ? `
-                    <a href="${formatWhatsAppUrl(ev.whatsapp, `Hallo, navraag oor: ${ev.title}`)}" target="_blank" rel="noopener noreferrer" class="py-2.5 px-3.5 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5">
+                    <a href="${formatWhatsAppUrl(ev.whatsapp, `Hallo, ek wil meer weet oor "${ev.title}".`)}" target="_blank" rel="noopener noreferrer" class="py-2 px-3 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-1">
                       <i data-lucide="message-circle" class="w-3.5 h-3.5"></i>
                       <span>${t('whatsapp')}</span>
                     </a>
@@ -4339,29 +4324,36 @@
 
     function renderTabJobs() {
       const jTypes = t('jobTypes');
-      const list = state.jobs.filter(jb => {
-        const typeMatch = ui.jobFilter === 'ALL' || jb.type === ui.jobFilter;
-        const qMatch = matchesMultiWordQuery(ui.searchQuery, [jb.title, jb.employer, jb.desc]);
-        return typeMatch && qMatch;
+      const filtered = state.jobs.filter(jb => {
+        const matchesT = ui.jobFilter === 'ALL' || jb.type === ui.jobFilter;
+        const matchesQ = matchesMultiWordQuery(ui.searchQuery, [jb.title, jb.employer, jb.desc]);
+        return matchesT && matchesQ;
       });
 
       return `
-        <div class="space-y-4">
-          <div class="flex gap-1.5 overflow-x-auto no-scrollbar">
-            <button onclick="ui.jobFilter='ALL'; render();" class="px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap border ${ui.jobFilter === 'ALL' ? 'bg-blue-800 text-white border-blue-800' : 'bg-white text-slate-700 border-slate-300'}">
+        <div class="space-y-3">
+          <div class="bg-blue-50 border border-blue-200 rounded-2xl p-3.5 flex items-center justify-between gap-3">
+            <p class="text-xs text-blue-950 font-semibold">${t('regPath4Desc')}</p>
+            <button onclick="navigate('3A', { p3aMode: 'form_job' })" class="px-3.5 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold text-xs shrink-0">
+              + Plaas
+            </button>
+          </div>
+
+          <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
+            <button onclick="ui.jobFilter='ALL'; render();" class="px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 border ${ui.jobFilter === 'ALL' ? 'bg-blue-700 text-white border-blue-700' : 'bg-white text-slate-700 border-slate-200'}">
               ${t('filterAll')}
             </button>
             ${Object.keys(jTypes).map(k => `
-              <button onclick="ui.jobFilter='${k}'; render();" class="px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap border ${ui.jobFilter === k ? 'bg-blue-800 text-white border-blue-800' : 'bg-white text-slate-700 border-slate-300'}">
+              <button onclick="ui.jobFilter='${k}'; render();" class="px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 border ${ui.jobFilter === k ? 'bg-blue-700 text-white border-blue-700' : 'bg-white text-slate-700 border-slate-200'}">
                 ${jTypes[k]}
               </button>
             `).join('')}
           </div>
 
-          ${list.map(jb => `
+          ${filtered.map(jb => `
             <div class="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs space-y-2.5">
               <div class="flex items-center justify-between">
-                <span class="text-[10px] font-extrabold uppercase bg-blue-100 text-blue-900 px-2.5 py-0.5 rounded-md">
+                <span class="bg-blue-100 text-blue-900 text-[10px] font-extrabold px-2.5 py-0.5 rounded-full">
                   ${jTypes[jb.type] || jb.type}
                 </span>
                 <span class="text-[11px] font-semibold text-red-700">Sluit: ${escapeHTML(jb.closingDate)}</span>
@@ -4369,22 +4361,24 @@
               <h3 class="text-base font-extrabold text-slate-900">${escapeHTML(jb.title)}</h3>
               <p class="text-xs font-bold text-slate-600">${escapeHTML(jb.employer)}</p>
               <p class="text-xs text-slate-700 leading-relaxed">${escapeHTML(jb.desc)}</p>
+
               ${jb.attachmentIsImage && jb.attachmentUrl ? `
-                <img src="${jb.attachmentUrl}" alt="${escapeHTML(jb.title)}" class="w-full h-44 object-cover rounded-xl border border-slate-200" />
+                <img src="${jb.attachmentUrl}" alt="Werksgeleentheid foto" class="w-full h-44 object-cover rounded-xl border border-slate-200" />
               ` : ''}
-              ${!jb.attachmentIsImage && jb.attachmentUrl ? `
-                <a href="${jb.attachmentUrl}" download="${escapeHTML(jb.attachmentName || 'pos-leêr')}" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 text-xs font-bold text-blue-950">
-                  <i data-lucide="file-down" class="w-4 h-4 text-blue-700"></i>
-                  <span>${escapeHTML(jb.attachmentName || 'Laai aangehegte lêer af')}</span>
+              ${jb.attachmentUrl && !jb.attachmentIsImage ? `
+                <a href="${jb.attachmentUrl}" download="${escapeHTML(jb.attachmentName || 'pos-bylae')}" class="inline-flex items-center gap-1.5 text-xs font-bold bg-blue-50 hover:bg-blue-100 text-blue-950 border border-blue-200 px-3 py-2 rounded-xl">
+                  <i data-lucide="paperclip" class="w-4 h-4 text-blue-700"></i>
+                  <span>${escapeHTML(jb.attachmentName || 'Laai aanhangsel af')}</span>
                 </a>
               ` : ''}
-              <div class="flex gap-2 pt-2">
-                <a href="tel:${escapeHTML(jb.phone)}" class="flex-1 py-2.5 px-3 rounded-xl bg-blue-700 text-white text-xs font-bold flex items-center justify-center gap-1.5">
+
+              <div class="flex gap-2 pt-2 border-t border-slate-100">
+                <a href="tel:${escapeHTML(jb.phone)}" class="flex-1 py-2.5 px-3 rounded-xl bg-slate-900 text-white text-xs font-bold flex items-center justify-center gap-1.5">
                   <i data-lucide="phone" class="w-3.5 h-3.5"></i>
-                  <span>${t('callNow')}</span>
+                  <span>Bel (${escapeHTML(jb.phone)})</span>
                 </a>
                 ${jb.whatsapp ? `
-                  <a href="${formatWhatsAppUrl(jb.whatsapp, `Hallo, ek wil graag navraag doen oor die pos: ${jb.title} by ${jb.employer}`)}" target="_blank" rel="noopener noreferrer" class="py-2.5 px-3.5 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5">
+                  <a href="${formatWhatsAppUrl(jb.whatsapp, `Hallo, ek wil graag navraag doen oor die pos: ${jb.title}.`)}" target="_blank" rel="noopener noreferrer" class="py-2.5 px-4 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1.5">
                     <i data-lucide="message-circle" class="w-3.5 h-3.5"></i>
                     <span>${t('whatsapp')}</span>
                   </a>
@@ -4398,45 +4392,45 @@
 
     function renderTabTownInfo() {
       return `
-        <div class="space-y-3.5">
+        <div class="space-y-3">
           <div class="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs space-y-2">
             <div class="flex items-center gap-2 text-[#1B4332]">
               <i data-lucide="landmark" class="w-5 h-5"></i>
-              <h3 class="text-base font-extrabold text-slate-900">Ditsobotla Plaaslike Munisipaliteit</h3>
+              <h3 class="text-base font-extrabold text-slate-900">Ditsobotla Plaaslike Munisipaliteit (Lichtenburg)</h3>
             </div>
             <p class="text-xs text-slate-600 leading-relaxed">
-              Hoofkantoor: Lichtenburg (Noordwes). Vir rekeninge, water, elektrisiteit en vullisverwydering-navrae, kontak die munisipale noodlyn of besoek die kantoor gedurende amptelike ure.
+              Hoofkantoor: Dr. Nelson Mandelarylaan, Lichtenburg. Vir rekeningnavrae, water, elektrisiteit en vullisverwydering.
             </p>
-            <button onclick="navigate('4C', { emergCat: 'muni' })" class="mt-1 py-2.5 px-3.5 rounded-xl bg-slate-900 text-white text-xs font-bold inline-flex items-center gap-1.5">
-              <i data-lucide="phone-call" class="w-3.5 h-3.5"></i>
-              <span>Munisipale Noodnommers</span>
-            </button>
-          </div>
-
-          <div class="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs space-y-2">
-            <div class="flex items-center gap-2 text-emerald-800">
-              <i data-lucide="trash-2" class="w-5 h-5"></i>
-              <h3 class="text-base font-extrabold text-slate-900">Vullisverwydering &amp; Herwinning</h3>
-            </div>
-            <p class="text-xs text-slate-600 leading-relaxed">
-              Plaas jou vullissakke of -dromme betyds langs die sypaadjie op jou aangewese weeklikse verwyderingsdag. Hou sypaadjies skoon en vry van bourommel.
-            </p>
+            <a href="tel:0186325051" class="inline-flex items-center gap-1.5 text-xs font-bold text-[#1B4332] bg-emerald-50 px-3 py-2 rounded-xl">
+              <i data-lucide="phone" class="w-3.5 h-3.5"></i>
+              <span>Munisipale Skakelbord: 018 632 5051</span>
+            </a>
           </div>
 
           <div class="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs space-y-2">
             <div class="flex items-center gap-2 text-amber-700">
-              <i data-lucide="shield-alert" class="w-5 h-5"></i>
-              <h3 class="text-base font-extrabold text-slate-900">Veiligheid &amp; Gemeenskap</h3>
+              <i data-lucide="trash-2" class="w-5 h-5"></i>
+              <h3 class="text-base font-extrabold text-slate-900">Vullisverwydering &amp; Stortingsterrein</h3>
             </div>
             <p class="text-xs text-slate-600 leading-relaxed">
-              In enige lewensbedreigende noodgeval, skakel eers <strong>10111</strong> (Polisie) of <strong>10177</strong> (Ambulans), of gebruik die <strong>NOODNOMMERS</strong>-knoppie op die app.
+              Plaas swart sakke betyds op die sypaadjie op jou aangewese weeklikse verwyderingsdag. Tuinvullis en bourommel moet na die munisipale stortingsterrein geneem word.
+            </p>
+          </div>
+
+          <div class="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs space-y-2">
+            <div class="flex items-center gap-2 text-blue-700">
+              <i data-lucide="file-text" class="w-5 h-5"></i>
+              <h3 class="text-base font-extrabold text-slate-900">Lisensiekantoor &amp; Verkeer</h3>
+            </div>
+            <p class="text-xs text-slate-600 leading-relaxed">
+              Voertuiglisensiehernuwings en leerling-/bestuurderslisensie-afsprake word by die Lichtenburg Lisensiekantoor hanteer (bring ID, bewys van adres en huidige lisensieskyfie).
             </p>
           </div>
         </div>
       `;
     }
 
-    // --- MODALE VENSTERS ---
+    // --- MODALE: BESIGHEID BESONDERHEDE, EIS BESIGHEID & RAPPORTEER FOUT ---
     function openBizDetail(bizId) {
       const biz = state.accounts.find(a => a.id === bizId);
       if (!biz) return;
@@ -4447,46 +4441,51 @@
       modal.classList.remove('hidden');
       modal.classList.add('flex');
 
+      const showClaim = biz.isClaimed === false;
+
       card.innerHTML = `
         <div class="flex items-start justify-between gap-3">
           <div>
-            <span class="text-[11px] font-extrabold uppercase text-emerald-800 bg-emerald-50 px-2.5 py-0.5 rounded-md">
-              ${escapeHTML(getBusinessCategoryLabel(biz.category))}
-            </span>
-            <h2 class="text-xl font-extrabold text-slate-900 mt-1">${escapeHTML(biz.name)}</h2>
+            <span class="text-[11px] font-extrabold uppercase text-[#1B4332]">${escapeHTML(getBusinessCategoryLabel(biz.category))}</span>
+            <h2 class="text-xl font-extrabold text-slate-900">${escapeHTML(biz.name)}</h2>
           </div>
           <button onclick="closeDetailModal()" class="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700">
             <i data-lucide="x" class="w-5 h-5"></i>
           </button>
         </div>
 
-        <img src="${biz.photo || PRESET_PHOTOS[0].url}" alt="${escapeHTML(biz.name)}" class="w-full h-44 object-cover rounded-2xl border border-slate-200" />
+        <img src="${biz.photo || PRESET_PHOTOS[0].url}" alt="${escapeHTML(biz.name)}" class="w-full h-48 object-cover rounded-2xl" />
 
         <p class="text-sm text-slate-700 leading-relaxed">${escapeHTML(biz.description)}</p>
 
         ${biz.keywords ? `
           <div class="flex flex-wrap gap-1.5">
-            ${biz.keywords.split(',').map(s => s.trim()).filter(Boolean).map(tag => `
-              <span class="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-900">
-                ${escapeHTML(tag)}
-              </span>
+            ${biz.keywords.split(',').map(k => k.trim()).filter(Boolean).map(tag => `
+              <span class="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] font-bold">#${escapeHTML(tag)}</span>
             `).join('')}
           </div>
         ` : ''}
 
-        <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-2 text-xs text-slate-700">
-          <p class="flex items-center gap-2"><i data-lucide="map-pin" class="w-4 h-4 text-slate-400"></i> <span>${escapeHTML(biz.address)}</span></p>
-          <p class="flex items-center gap-2"><i data-lucide="clock" class="w-4 h-4 text-slate-400"></i> <span>${escapeHTML(biz.hours)}</span></p>
-          <p class="flex items-center gap-2"><i data-lucide="phone" class="w-4 h-4 text-slate-400"></i> <span>${escapeHTML(biz.phone)}</span></p>
+        <div class="bg-slate-50 rounded-2xl p-3.5 space-y-2 text-xs text-slate-700">
+          <p><strong class="text-slate-900">${t('fieldAddress')}:</strong> ${escapeHTML(biz.address)}</p>
+          <p><strong class="text-slate-900">${t('fieldHours')}:</strong> ${escapeHTML(biz.hours || 'Kontak vir ure')}</p>
+          <p><strong class="text-slate-900">${t('fieldPhone')}:</strong> ${escapeHTML(biz.phone)}</p>
+          ${biz.social ? `<p><strong class="text-slate-900">Skakel:</strong> <a href="${escapeHTML(biz.social)}" target="_blank" rel="noopener noreferrer" class="text-blue-700 underline">${escapeHTML(biz.social)}</a></p>` : ''}
         </div>
 
-        <div class="grid grid-cols-2 gap-2.5 pt-1">
+        ${showClaim ? `
+          <button onclick="closeDetailModal(); openClaimModal('${biz.id}');" class="w-full py-3 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 font-extrabold text-xs border border-amber-300">
+            ${t('claimBadge')} (${escapeHTML(biz.name)})
+          </button>
+        ` : ''}
+
+        <div class="grid grid-cols-2 gap-2.5">
           <a href="tel:${escapeHTML(biz.phone)}" onclick="trackStat('${biz.id}', 'calls')" class="py-3.5 px-4 rounded-xl bg-[#1B4332] text-white font-bold text-sm flex items-center justify-center gap-2">
             <i data-lucide="phone" class="w-4 h-4"></i>
             <span>${t('callNow')}</span>
           </a>
           ${biz.whatsapp ? `
-            <a href="${formatWhatsAppUrl(biz.whatsapp, `Hallo ${biz.name}, ek kontak julle vanaf die Lichtenburg Gids.`)}" target="_blank" rel="noopener noreferrer" onclick="trackStat('${biz.id}', 'whatsapps')" class="py-3.5 px-4 rounded-xl bg-emerald-600 text-white font-bold text-sm flex items-center justify-center gap-2">
+            <a href="${formatWhatsAppUrl(biz.whatsapp)}" target="_blank" rel="noopener noreferrer" onclick="trackStat('${biz.id}', 'whatsapps')" class="py-3.5 px-4 rounded-xl bg-emerald-600 text-white font-bold text-sm flex items-center justify-center gap-2">
               <i data-lucide="message-circle" class="w-4 h-4"></i>
               <span>${t('whatsapp')}</span>
             </a>
@@ -4505,42 +4504,72 @@
       modal.classList.remove('hidden');
       modal.classList.add('flex');
 
-      const waClaimUrl = getAdminWhatsAppUrl(
-        `Hallo Admin, ek wil graag my besigheid "${biz.name}" (${biz.phone}) op die Lichtenburg Gids eis en beheer.`
-      );
-
       card.innerHTML = `
         <div class="flex items-start justify-between gap-3">
           <div>
-            <span class="text-[11px] font-extrabold uppercase text-amber-800 bg-amber-100 px-2.5 py-0.5 rounded-md">${t('claimBadge')}</span>
-            <h2 class="text-xl font-extrabold text-slate-900 mt-1">${escapeHTML(biz.name)}</h2>
+            <span class="text-[11px] font-extrabold uppercase text-amber-800">${t('claimBadge')}</span>
+            <h2 class="text-lg font-extrabold text-slate-900">${escapeHTML(biz.name)}</h2>
           </div>
-          <button onclick="closeDetailModal()" class="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700">
+          <button onclick="closeDetailModal()" class="p-2 rounded-xl bg-slate-100 text-slate-700">
             <i data-lucide="x" class="w-5 h-5"></i>
           </button>
         </div>
 
-        <p class="text-xs text-slate-600 leading-relaxed">
-          Is dit jou besigheid? Stuur 'n vinnige WhatsApp aan die administrateur om jou profiel te bevestig, of registreer 'n nuwe profiel.
-        </p>
-
-        <div class="space-y-2.5 pt-1">
-          <a href="${waClaimUrl}" target="_blank" rel="noopener noreferrer" class="w-full py-3.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm flex items-center justify-center gap-2">
-            <i data-lucide="message-circle" class="w-4 h-4"></i>
-            <span>Eis Besigheid op WhatsApp</span>
-          </a>
-          <button onclick="closeDetailModal(); navigate('3A', { p3aMode: 'register_menu' });" class="w-full py-3 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs">
-            Of Registreer Nuwe Profiel
+        <form onsubmit="submitClaimBusiness(event, '${biz.id}')" class="space-y-3">
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Jou Naam &amp; Van *</label>
+            <input type="text" id="clm-name" required placeholder="bv. Jan van Wyk" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Jou Kontaknommer / Selfoon *</label>
+            <input type="tel" id="clm-phone" required placeholder="082 000 0000" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Jou E-posadres *</label>
+            <input type="email" id="clm-email" required placeholder="eienaar@besigheid.co.za" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Kies Jou 4-Syfer PIN *</label>
+            <input type="text" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" id="clm-pin" required placeholder="1234" class="w-full px-3.5 py-2.5 rounded-xl border-2 border-amber-400 text-sm font-black tracking-widest" />
+          </div>
+          <button type="submit" class="w-full py-3.5 rounded-xl bg-[#1B4332] hover:bg-emerald-900 text-white font-extrabold text-sm">
+            Eis &amp; Aktiveer Besigheid
           </button>
-        </div>
+        </form>
       `;
       if (window.lucide) lucide.createIcons();
     }
 
-    function openReportWrongInfoModal(bizId) {
+    function submitClaimBusiness(e, bizId) {
+      e.preventDefault();
       const biz = state.accounts.find(a => a.id === bizId);
       if (!biz) return;
 
+      const ownerName = document.getElementById('clm-name').value.trim();
+      const ownerPhone = document.getElementById('clm-phone').value.trim();
+      const ownerEmail = document.getElementById('clm-email').value.trim();
+      const digitsPin = document.getElementById('clm-pin').value.trim().replace(/\D/g, '');
+      if (digitsPin.length !== 4) {
+        showToast("4-syfer PIN moet presies 4 syfers wees.", true);
+        return;
+      }
+
+      biz.email = ownerEmail;
+      biz.password = digitsPin;
+      biz.phone = ownerPhone || biz.phone;
+      biz.whatsapp = ownerPhone || biz.whatsapp;
+      biz.isClaimed = true;
+      biz.isSample = false;
+      state.loggedInUserId = biz.id;
+      ui.dashTab = 'profile';
+
+      saveState(['accounts']);
+      closeDetailModal();
+      showToast(`"${biz.name}" is suksesvol geëis! Jy is nou ingetek.`);
+      navigate('3A');
+    }
+
+    function openReportModal(bizId, bizName) {
       const modal = document.getElementById('detail-modal');
       const card = document.getElementById('detail-modal-card');
       modal.classList.remove('hidden');
@@ -4549,40 +4578,35 @@
       card.innerHTML = `
         <div class="flex items-start justify-between gap-3">
           <div>
-            <span class="text-[11px] font-extrabold uppercase text-red-700 bg-red-50 px-2.5 py-0.5 rounded-md">${t('reportWrongInfo')}</span>
-            <h2 class="text-lg font-extrabold text-slate-900 mt-1">${escapeHTML(biz.name)}</h2>
+            <span class="text-[11px] font-extrabold uppercase text-red-600">${t('reportWrongInfo')}</span>
+            <h2 class="text-lg font-extrabold text-slate-900">${escapeHTML(bizName)}</h2>
           </div>
-          <button onclick="closeDetailModal()" class="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700">
+          <button onclick="closeDetailModal()" class="p-2 rounded-xl bg-slate-100 text-slate-700">
             <i data-lucide="x" class="w-5 h-5"></i>
           </button>
         </div>
-
-        <form onsubmit="submitWrongInfoReport(event, '${biz.id}')" class="space-y-3">
+        <form onsubmit="submitReport(event, '${bizId}', '${escapeHTML(bizName)}')" class="space-y-3">
           <div>
-            <label class="block text-xs font-bold text-slate-700 mb-1">Wat is verkeerd of moet reggestel word?</label>
-            <textarea id="rep-wrong-text" rows="3" required placeholder="bv. Nuwe nommer is 082..., adres het verander..." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"></textarea>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Wat is verkeerd of moet aangepas word?</label>
+            <textarea id="rep-text" rows="3" required placeholder="bv. Nuwe telefoonnommer is 082..., besigheid is gesluit, ens." class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"></textarea>
           </div>
-          <button type="submit" class="w-full py-3.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-extrabold text-sm flex items-center justify-center gap-2">
-            <i data-lucide="send" class="w-4 h-4"></i>
-            <span>Stuur Regstelling op WhatsApp</span>
+          <button type="submit" class="w-full py-3 rounded-xl bg-red-600 text-white font-bold text-sm">
+            Stuur Verslag
           </button>
         </form>
       `;
       if (window.lucide) lucide.createIcons();
     }
 
-    function submitWrongInfoReport(e, bizId) {
+    function submitReport(e, bizId, bizName) {
       e.preventDefault();
-      const biz = state.accounts.find(a => a.id === bizId);
-      const detail = document.getElementById('rep-wrong-text')?.value.trim() || '';
-      if (!biz || !detail) return;
-
-      const waUrl = getAdminWhatsAppUrl(
-        `REGSTELLING VIR BESIGHEID: "${biz.name}" (huidige nommer: ${biz.phone}). Besonderhede: ${detail}`
-      );
+      const repText = document.getElementById('rep-text').value.trim();
       closeDetailModal();
+      showToast("Dankie! Jou foutverslag is aangeteken.");
+      const waUrl = getAdminWhatsAppUrl(
+        `FOUTVERSLAG (${t('appTitle')}): Besigheid "${bizName}" (${bizId}) — ${repText}`
+      );
       window.open(waUrl, '_blank', 'noopener,noreferrer');
-      showToast("WhatsApp-regstelling oopgemaak vir die administrateur.");
     }
 
     function closeDetailModal() {
@@ -4591,7 +4615,7 @@
       modal.classList.remove('flex');
     }
 
-    // --- AKSIES & VORM-HANTERING ---
+    // --- AKSIES & VORM-HANTEERDERS ---
     function enforceWordLimit(textarea, counterId, maxWords) {
       const words = textarea.value.trim().split(/\s+/).filter(Boolean);
       if (words.length > maxWords) {
@@ -4599,25 +4623,26 @@
       }
       const currentCount = textarea.value.trim() ? textarea.value.trim().split(/\s+/).filter(Boolean).length : 0;
       const left = Math.max(0, maxWords - currentCount);
-      const counterEl = document.getElementById(counterId);
-      if (counterEl) {
-        counterEl.textContent = `${left} ${t('wordsLeft')}`;
-        counterEl.className = left <= 5 ? 'text-xs font-bold text-red-600' : 'text-xs font-bold text-emerald-700';
+      const el = document.getElementById(counterId);
+      if (el) {
+        el.textContent = `${left} ${t('wordsLeft')}`;
+        el.className = left <= 5 ? "text-xs font-bold text-red-600" : "text-xs font-bold text-emerald-700";
       }
     }
 
     function handleLogin(e) {
       e.preventDefault();
       const email = document.getElementById('login-email').value.trim().toLowerCase();
-      const pass = document.getElementById('login-pass').value.trim().replace(/\D/g, '').slice(0, 4);
+      const pass = document.getElementById('login-pass').value.trim();
 
-      const acc = state.accounts.find(a => a.email.toLowerCase() === email && String(a.password) === pass);
-      if (acc) {
-        state.loggedInUserId = acc.id;
+      const found = state.accounts.find(
+        a => a.email.toLowerCase() === email && String(a.password || '1234') === pass
+      );
+      if (found) {
+        state.loggedInUserId = found.id;
         state.loggedInClassifiedAuthor = null;
         ui.bizLogoDataUrl = '';
-        saveState();
-        showToast(`Welkom terug, ${acc.name}!`);
+        showToast(`Welkom terug, ${found.name}!`);
         render();
       } else {
         showToast("Ongeldige e-posadres of 4-syfer PIN.", true);
@@ -4626,35 +4651,57 @@
 
     function handleClassifiedLogin(e) {
       e.preventDefault();
-      const nameInput = document.getElementById('cl-login-name').value.trim();
-      const pinInput = document.getElementById('cl-login-pin').value.trim().replace(/\D/g, '').slice(0, 4);
-      if (pinInput.length !== 4) {
-        showToast("4-syfer PIN moet presies 4 syfers wees.", true);
+      const rawName = document.getElementById('cl-login-name').value.trim();
+      const pin = document.getElementById('cl-login-pin').value.trim().replace(/\D/g, '');
+
+      if (pin.length !== 4) {
+        showToast("Voer jou 4-syfer PIN in.", true);
         return;
       }
 
-      const normName = normalizeText(nameInput);
-      const author = state.classifiedAuthors.find(
-        a => normalizeText(a.name) === normName && String(a.pin) === pinInput
+      const foundAuthor = state.classifiedAuthors.find(
+        a => a.name.toLowerCase() === rawName.toLowerCase() && String(a.pin) === pin
       );
 
-      if (author) {
-        state.loggedInClassifiedAuthor = author.id;
+      if (foundAuthor) {
+        state.loggedInClassifiedAuthor = foundAuthor.id;
         state.loggedInUserId = null;
         ui.p3aMode = 'classified_manage';
-        saveState();
-        showToast(`Welkom terug, ${author.name}!`);
+        showToast(`Welkom terug, ${foundAuthor.name}!`);
         render();
-      } else {
-        showToast("Geen kleinadvertensie-profiel gevind met daardie Naam en 4-syfer PIN nie.", true);
+        return;
       }
+
+      const matchingAd = state.classifieds.find(
+        c => (c.authorName || '').toLowerCase() === rawName.toLowerCase()
+      );
+      if (matchingAd && pin === '1234') {
+        const newAuthor = {
+          id: matchingAd.ownerId || ('cl_auth_' + Date.now()),
+          name: matchingAd.authorName,
+          pin: '1234',
+          phone: matchingAd.phone || '',
+          whatsapp: matchingAd.whatsapp || matchingAd.phone || ''
+        };
+        matchingAd.ownerId = newAuthor.id;
+        state.classifiedAuthors.push(newAuthor);
+        state.loggedInClassifiedAuthor = newAuthor.id;
+        state.loggedInUserId = null;
+        ui.p3aMode = 'classified_manage';
+        saveState(['classifiedAuthors', 'classifieds']);
+        showToast(`Welkom terug, ${newAuthor.name}!`);
+        render();
+        return;
+      }
+
+      showToast("Geen kleinadvertensie-profiel gevind met daardie Naam en 4-syfer PIN nie.", true);
     }
 
     function logoutClassifiedAuthor() {
       state.loggedInClassifiedAuthor = null;
       ui.p3aMode = 'login';
       ui.classifiedTabMode = 'login';
-      saveState();
+      showToast("Jy is uitgeteken van Kleinadvertensies.");
       render();
     }
 
@@ -4665,105 +4712,106 @@
       render();
     }
 
-    function quickDemoLogin(bizId) {
-      const acc = state.accounts.find(a => a.id === bizId);
-      if (!acc) return;
-      state.loggedInUserId = acc.id;
+    function quickDemoLogin(userId) {
+      const found = state.accounts.find(a => a.id === userId);
+      if (!found) return;
+      state.loggedInUserId = found.id;
       state.loggedInClassifiedAuthor = null;
       ui.bizLogoDataUrl = '';
-      saveState();
-      showToast(`Ingeskakel as ${acc.name}`);
+      showToast(`Ingelog as ${found.name}`);
       render();
     }
 
     function logoutUser() {
       state.loggedInUserId = null;
       ui.bizLogoDataUrl = '';
-      saveState();
       render();
     }
 
-    function toggleOnDuty(bizId) {
-      const acc = state.accounts.find(a => a.id === bizId);
-      if (!acc) return;
-      acc.isOnDuty = !acc.isOnDuty;
+    function toggleOnDuty(userId) {
+      const user = state.accounts.find(a => a.id === userId);
+      if (!user) return;
+      user.isOnDuty = !user.isOnDuty;
       saveState(['accounts']);
-      showToast(acc.isOnDuty ? "Jy is nou TANS OP NOODDIENS op 4C!" : "Nooddiens-status afgeskakel.");
+      showToast(user.isOnDuty ? "Jy is nou TANS OP NOODDIENS (4C)!" : "Nooddiens-status is afgeskakel.");
       render();
     }
 
     function handleUpdateProfile(e) {
       e.preventDefault();
-      const acc = state.accounts.find(a => a.id === state.loggedInUserId);
-      if (!acc) return;
+      const user = state.accounts.find(a => a.id === state.loggedInUserId);
+      if (!user) return;
+
       const digitsPin = document.getElementById('ed-pin').value.trim().replace(/\D/g, '');
       if (digitsPin.length !== 4) {
         showToast("4-syfer PIN moet presies 4 syfers wees.", true);
         return;
       }
 
-      acc.name = document.getElementById('ed-name').value.trim();
-      acc.phone = document.getElementById('ed-phone').value.trim();
-      acc.whatsapp = document.getElementById('ed-wa').value.trim();
-      acc.hours = document.getElementById('ed-hours').value.trim();
-      acc.password = digitsPin;
-      acc.address = document.getElementById('ed-address').value.trim();
-      acc.description = document.getElementById('ed-desc').value.trim();
-      acc.keywords = sanitizeKeywordsInput(document.getElementById('ed-kw').value);
-      acc.isEmergencyEnabled = document.getElementById('ed-emerg').checked;
+      user.name = document.getElementById('ed-name').value.trim();
+      user.phone = document.getElementById('ed-phone').value.trim();
+      user.whatsapp = document.getElementById('ed-wa').value.trim();
+      user.hours = document.getElementById('ed-hours').value.trim();
+      user.password = digitsPin;
+      user.address = document.getElementById('ed-address').value.trim();
+      user.description = document.getElementById('ed-desc').value.trim();
+      user.keywords = sanitizeKeywordsInput(document.getElementById('ed-kw')?.value || '');
       if (ui.bizLogoDataUrl) {
-        acc.photo = ui.bizLogoDataUrl;
+        user.photo = ui.bizLogoDataUrl;
         ui.bizLogoDataUrl = '';
       }
-      if (!acc.isEmergencyEnabled) acc.isOnDuty = false;
+      const emergChecked = document.getElementById('ed-emerg').checked;
+      user.isEmergencyEnabled = emergChecked;
+      if (!emergChecked) user.isOnDuty = false;
 
       saveState(['accounts']);
-      showToast("Profiel en soekwoorde suksesvol opgedateer!");
+      showToast("Profiel suksesvol gestoor!");
       render();
     }
 
     function handleSubmitPendingAdForEft(e) {
       e.preventDefault();
-      const acc = state.accounts.find(a => a.id === state.loggedInUserId);
-      if (!acc) return;
+      const user = state.accounts.find(a => a.id === state.loggedInUserId);
+      if (!user) return;
 
       const title = document.getElementById('ad-field-title').value.trim();
       const desc = document.getElementById('ad-field-desc').value.trim();
-      const reference = document.getElementById('ad-field-ref').value.trim() || acc.name;
+      const reference = document.getElementById('ad-field-ref').value.trim() || user.name;
+
       if (!title || !desc) {
         showToast("Vul asseblief die opskrif en beskrywing in.", true);
         return;
       }
 
-      const att = { ...ui.paidAdAttachment };
-
-      state.pendingAds.unshift({
+      const pendingItem = {
         id: 'pend_' + Date.now(),
-        bizId: acc.id,
-        bizName: acc.name,
-        reference,
-        whatsapp: acc.whatsapp || acc.phone,
+        bizId: user.id,
+        bizName: user.name,
+        whatsapp: user.whatsapp || user.phone,
         cycle: ui.adCycle,
+        price: ui.adCycle === 'monthly' ? 150 : 65,
         title,
         desc,
-        photo: (att.isImage && att.dataUrl) ? att.dataUrl : (acc.photo || PRESET_PHOTOS[1].url),
-        attachmentName: att.name || '',
-        attachmentUrl: att.dataUrl || '',
-        attachmentIsImage: Boolean(att.isImage),
+        reference,
+        photo: user.photo || PRESET_PHOTOS[1].url,
+        attachmentName: ui.paidAdAttachment.name || '',
+        attachmentUrl: ui.paidAdAttachment.dataUrl || '',
+        attachmentIsImage: Boolean(ui.paidAdAttachment.isImage),
         status: 'pending',
         createdAt: Date.now()
-      });
+      };
 
+      state.pendingAds.unshift(pendingItem);
       ui.paidAdAttachment = { name: '', dataUrl: '', isImage: false };
       saveState(['pendingAds']);
-      showToast("Advertensie is ingedien as Pending! Die administrateur sal dit na EFT-bevestiging plaas.");
+      showToast("Advertensie ingedien as Pending! Wag vir admin EFT-bevestiging.");
       render();
     }
 
     function handleDashboardFreeAd(e) {
       e.preventDefault();
-      const acc = state.accounts.find(a => a.id === state.loggedInUserId);
-      if (!acc) return;
+      const user = state.accounts.find(a => a.id === state.loggedInUserId);
+      if (!user) return;
 
       const subCat = document.getElementById('d-cl-subcat').value;
       const title = document.getElementById('d-cl-title').value.trim();
@@ -4771,24 +4819,22 @@
 
       state.classifieds.unshift({
         id: 'cl_' + Date.now(),
-        ownerId: acc.id,
-        authorName: acc.name,
+        ownerId: user.id,
+        authorName: user.name,
         subCat,
         title,
         text,
-        phone: acc.phone,
-        whatsapp: acc.whatsapp,
+        phone: user.phone,
+        whatsapp: user.whatsapp || user.phone,
         photo: '',
         attachmentName: '',
         attachmentUrl: '',
         attachmentIsImage: false,
         createdAt: Date.now()
       });
-
-      acc.lastClassifiedAt = Date.now();
+      user.lastClassifiedAt = Date.now();
       saveState(['classifieds', 'accounts']);
-      showToast("Gratis kleinadvertensie geplaas (48 uur aktief)!");
-      ui.p3bTab = 'classifieds';
+      showToast("Gratis kleinadvertensie is nou lewendig (48 uur)!");
       navigate('3B', { p3bTab: 'classifieds' });
     }
 
@@ -4796,54 +4842,55 @@
       e.preventDefault();
       const subCat = document.getElementById('q-subcat').value;
       const name = document.getElementById('q-name').value.trim();
-      const digitsPin = document.getElementById('q-pass').value.trim().replace(/\D/g, '');
-      if (digitsPin.length !== 4) {
-        showToast("4-syfer PIN moet presies 4 syfers wees (bv. 1234).", true);
-        return;
-      }
+      const pin = document.getElementById('q-pass').value.trim().replace(/\D/g, '');
       const phone = document.getElementById('q-phone').value.trim();
       const text = document.getElementById('q-text').value.trim();
-      const att = { ...ui.quickAttachment };
 
-      const normName = normalizeText(name);
-      let author = state.classifiedAuthors.find(a => normalizeText(a.name) === normName);
-      if (author) {
-        author.pin = digitsPin;
-        author.phone = phone;
-        author.whatsapp = phone;
+      if (pin.length !== 4) {
+        showToast("Kies asseblief 'n 4-syfer PIN (bv. 1234).", true);
+        return;
+      }
+
+      let authorObj = state.classifiedAuthors.find(a => a.name.toLowerCase() === name.toLowerCase());
+      if (authorObj) {
+        authorObj.pin = pin;
+        authorObj.phone = phone;
+        authorObj.whatsapp = phone;
       } else {
-        author = {
+        authorObj = {
           id: 'cl_auth_' + Date.now(),
           name,
-          pin: digitsPin,
+          pin,
           phone,
           whatsapp: phone
         };
-        state.classifiedAuthors.push(author);
+        state.classifiedAuthors.push(authorObj);
       }
 
-      state.loggedInClassifiedAuthor = author.id;
-      state.loggedInUserId = null;
+      const words = text.split(/\s+/).filter(Boolean);
+      const shortTitle = words.slice(0, 6).join(' ') + (words.length > 6 ? '...' : '');
+      const hasImg = Boolean(ui.quickAttachment.isImage && ui.quickAttachment.dataUrl);
 
       state.classifieds.unshift({
         id: 'cl_' + Date.now(),
-        ownerId: author.id,
+        ownerId: authorObj.id,
         authorName: name,
         subCat,
-        title: `${getSubCatLabel(subCat)}: ${name}`,
+        title: `${getSubCatLabel(subCat)}: ${shortTitle}`,
         text,
         phone,
         whatsapp: phone,
-        photo: (att.isImage && att.dataUrl) ? att.dataUrl : '',
-        attachmentName: att.name || '',
-        attachmentUrl: att.dataUrl || '',
-        attachmentIsImage: Boolean(att.isImage),
+        photo: hasImg ? ui.quickAttachment.dataUrl : '',
+        attachmentName: ui.quickAttachment.name || '',
+        attachmentUrl: ui.quickAttachment.dataUrl || '',
+        attachmentIsImage: hasImg,
         createdAt: Date.now()
       });
 
+      state.loggedInClassifiedAuthor = authorObj.id;
       ui.quickAttachment = { name: '', dataUrl: '', isImage: false };
       saveState(['classifiedAuthors', 'classifieds']);
-      showToast(`Kleinadvertensie geplaas! Jou PIN is ${digitsPin}.`);
+      showToast("Jou kleinadvertensie is nou geplaas!");
       navigate('3B', { p3bTab: 'classifieds' });
     }
 
@@ -4852,26 +4899,23 @@
       const name = document.getElementById('fb-name').value.trim();
       const category = document.getElementById('fb-cat').value;
       const description = document.getElementById('fb-desc').value.trim();
-      const keywords = sanitizeKeywordsInput(document.getElementById('fb-kw').value);
+      const keywords = sanitizeKeywordsInput(document.getElementById('fb-kw')?.value || '');
       const phone = document.getElementById('fb-phone').value.trim();
       const whatsapp = document.getElementById('fb-wa').value.trim() || phone;
       const email = document.getElementById('fb-email').value.trim();
       const digitsPin = document.getElementById('fb-pass').value.trim().replace(/\D/g, '');
       if (digitsPin.length !== 4) {
-        showToast("4-syfer PIN moet presies 4 syfers wees (bv. 1234).", true);
+        showToast("4-syfer PIN moet presies 4 syfers wees.", true);
         return;
       }
+      const address = document.getElementById('fb-address').value.trim() || 'Lichtenburg';
       const isMobile = document.getElementById('fb-mobile').checked;
-      const address = document.getElementById('fb-address').value.trim() || (isMobile ? 'Mobiele Diens (Lichtenburg)' : 'Lichtenburg');
       const hours = document.getElementById('fb-hours').value.trim();
       const social = document.getElementById('fb-social').value.trim();
       const isEmergencyEnabled = document.getElementById('fb-emerg-check').checked;
-      const emergCat = document.getElementById('fb-emerg-cat').value;
+      const emergCat = document.getElementById('fb-emerg-cat')?.value || 'medical';
 
-      const photoToUse = ui.bizLogoDataUrl || PRESET_PHOTOS[1].url;
-      ui.bizLogoDataUrl = '';
-
-      state.accounts.unshift({
+      const newBiz = {
         id: 'biz_' + Date.now(),
         type: 'business',
         email,
@@ -4882,11 +4926,11 @@
         keywords,
         phone,
         whatsapp,
-        address,
+        address: isMobile ? `${address} (${t('mobileService')})` : address,
         isMobile,
         hours,
         social,
-        photo: photoToUse,
+        photo: ui.bizLogoDataUrl || ui.selectedPhotoPreview || PRESET_PHOTOS[0].url,
         isEmergencyEnabled,
         emergCat,
         isOnDuty: false,
@@ -4895,104 +4939,111 @@
         isSample: false,
         lastClassifiedAt: null,
         stats: { views: 1, calls: 0, whatsapps: 0 }
-      });
+      };
 
+      state.accounts.unshift(newBiz);
+      ui.bizLogoDataUrl = '';
       state.loggedInUserId = null;
       state.loggedInClassifiedAuthor = null;
       ui.p3aMode = 'login';
       saveState(['accounts']);
-      showToast("Besigheid geregistreer! Teken nou in met jou e-pos en 4-syfer PIN.");
+      showToast(`"${name}" is geregistreer! Teken nou in met jou e-pos en 4-syfer PIN.`);
       render();
     }
 
     function handleCreateEvent(e) {
       e.preventDefault();
-      const att = { ...ui.eventAttachment };
+      const hasImg = Boolean(ui.eventAttachment.isImage && ui.eventAttachment.dataUrl);
+      const contactVal = document.getElementById('ev-contact').value.trim();
+
       state.events.unshift({
         id: 'ev_' + Date.now(),
-        title: document.getElementById('ev-title').value.trim(),
         cat: document.getElementById('ev-cat').value,
+        title: document.getElementById('ev-title').value.trim(),
         date: document.getElementById('ev-date').value.trim(),
         time: document.getElementById('ev-time').value.trim(),
         venue: document.getElementById('ev-venue').value.trim(),
         pinLocation: document.getElementById('ev-pin')?.value.trim() || '',
-        contact: document.getElementById('ev-contact').value.trim(),
-        whatsapp: document.getElementById('ev-contact').value.trim(),
+        contact: contactVal,
+        whatsapp: contactVal,
         desc: document.getElementById('ev-desc').value.trim(),
-        attachmentName: att.name || '',
-        attachmentUrl: att.dataUrl || '',
-        attachmentIsImage: Boolean(att.isImage)
+        attachmentName: ui.eventAttachment.name || '',
+        attachmentUrl: ui.eventAttachment.dataUrl || '',
+        attachmentIsImage: hasImg
       });
       ui.eventAttachment = { name: '', dataUrl: '', isImage: false };
       saveState(['events']);
-      showToast("Gemeenskapsgebeurtenis / inligting geplaas!");
+      showToast("Gemeenskapsgebeurtenis is geplaas!");
       navigate('3B', { p3bTab: 'events' });
     }
 
     function handleCreateJob(e) {
       e.preventDefault();
-      const att = { ...ui.jobAttachment };
+      const hasImg = Boolean(ui.jobAttachment.isImage && ui.jobAttachment.dataUrl);
+      const phoneVal = document.getElementById('jb-phone').value.trim();
+
       state.jobs.unshift({
         id: 'jb_' + Date.now(),
         title: document.getElementById('jb-title').value.trim(),
         employer: document.getElementById('jb-employer').value.trim(),
         type: document.getElementById('jb-type').value,
         closingDate: document.getElementById('jb-closing').value.trim(),
-        phone: document.getElementById('jb-phone').value.trim(),
-        whatsapp: document.getElementById('jb-phone').value.trim(),
+        phone: phoneVal,
+        whatsapp: phoneVal,
         desc: document.getElementById('jb-desc').value.trim(),
-        attachmentName: att.name || '',
-        attachmentUrl: att.dataUrl || '',
-        attachmentIsImage: Boolean(att.isImage)
+        attachmentName: ui.jobAttachment.name || '',
+        attachmentUrl: ui.jobAttachment.dataUrl || '',
+        attachmentIsImage: hasImg
       });
       ui.jobAttachment = { name: '', dataUrl: '', isImage: false };
       saveState(['jobs']);
-      showToast("Werksgeleentheid suksesvol geplaas!");
+      showToast("Werksgeleentheid is geplaas!");
       navigate('3B', { p3bTab: 'jobs' });
     }
 
-    // --- HOOF RENDER ENJIN ---
+    // --- HOOF RENDER FUNKSIE ---
     function render() {
       const root = document.getElementById('app-root');
       if (!root) return;
 
-      document.documentElement.lang = state.lang;
-
-      let html = '';
       switch (state.page) {
         case '1':
-          html = renderPage1();
+          root.innerHTML = renderPage1();
           break;
         case '2':
-          html = renderPage2();
+          root.innerHTML = renderPage2();
           break;
         case '3A':
-          html = renderPage3A();
+          root.innerHTML = renderPage3A();
           break;
         case '3B':
-          html = renderPage3B();
+          root.innerHTML = renderPage3B();
           break;
         case '3C':
-          html = renderPage3C();
+          root.innerHTML = renderPage3C();
           break;
         case '4C':
-          html = renderPage4C();
+          root.innerHTML = renderPage4C();
           break;
         default:
-          html = renderPage1();
+          root.innerHTML = renderPage1();
       }
 
-      root.innerHTML = html;
       if (window.lucide) {
         lucide.createIcons();
       }
     }
 
-    window.addEventListener('DOMContentLoaded', async () => {
+    async function initApp() {
       DataLayer.initClient();
-      await DataLayer.pullFromCloud();
       render();
-    });
+      const pulled = await DataLayer.pullFromCloud();
+      if (pulled) {
+        render();
+      }
+    }
+
+    initApp();
   </script>
 </body>
 </html>
