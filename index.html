@@ -1406,41 +1406,82 @@ function compressImageFile(file, maxWidth = 800, quality = 0.72) {
   });
 }
 
-    
-    function handleBizLogoChange(input, previewId) {
-      const file = input.files?.[0];
-      if (!file) return;
-      if (file.size > 3 * 1024 * 1024) {
-        showToast("Logo is te groot (maksimum 3 MB).", true);
-        input.value = '';
-        return;
-      }
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        ui.bizLogoDataUrl = e.target.result;
-        const img = document.getElementById(previewId);
-        if (img) img.src = e.target.result;
-        showToast("Logo uit gallery gekies!");
-      };
-      reader.readAsDataURL(file);
-    }
+    async function handleBizLogoChange(input, previewId) {
+  const file = input.files?.[0];
+  if (!file) return;
+  try {
+    const compressedUrl = await compressImageFile(file, 600, 0.75);
+    ui.bizLogoDataUrl = compressedUrl;
+    const img = document.getElementById(previewId);
+    if (img) img.src = compressedUrl;
+    showToast("Logo suksesvol gelaai en geoptimaliseer!");
+  } catch (err) {
+    showToast("Kon nie prent laai nie.", true);
+  }
+}
 
-    function handlePaidAdAttachmentChange(input) {
-      const file = input.files?.[0];
-      if (!file) return;
-      if (file.size > 3 * 1024 * 1024) {
-        showToast("Lêer is te groot (maksimum 3 MB).", true);
-        input.value = '';
-        return;
-      }
-      const isImage = file.type.startsWith('image/');
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        ui.paidAdAttachment = { name: file.name, dataUrl: e.target.result, isImage };
-        renderPaidAdAttachmentPreview();
-      };
-      reader.readAsDataURL(file);
-    }
+async function handlePaidAdAttachmentChange(input) {
+  const file = input.files?.[0];
+  if (!file) return;
+  const isImage = file.type.startsWith('image/');
+  if (!isImage && file.size > 1.5 * 1024 * 1024) {
+    showToast("PDF/Lêer is te groot (maksimum 1.5 MB).", true);
+    input.value = '';
+    return;
+  }
+  try {
+    const dataUrl = await compressImageFile(file, 800, 0.72);
+    ui.paidAdAttachment = { name: file.name, dataUrl, isImage };
+    renderPaidAdAttachmentPreview();
+  } catch (err) {
+    showToast("Kon nie lêer laai nie.", true);
+  }
+}
+
+async function handleQuickAttachmentChange(input) {
+  const file = input.files?.[0];
+  if (!file) return;
+  const isImage = file.type.startsWith('image/');
+  if (!isImage && file.size > 1.5 * 1024 * 1024) {
+    showToast("PDF/Lêer is te groot (maksimum 1.5 MB).", true);
+    input.value = '';
+    return;
+  }
+  try {
+    const dataUrl = await compressImageFile(file, 800, 0.72);
+    ui.quickAttachment = { name: file.name, dataUrl, isImage };
+    renderQuickAttachmentPreview();
+  } catch (err) {
+    showToast("Kon nie lêer laai nie.", true);
+  }
+}
+
+async function handleJobAttachmentChange(input) {
+  const file = input.files?.[0];
+  if (!file) return;
+  const isImage = file.type.startsWith('image/');
+  try {
+    const dataUrl = await compressImageFile(file, 800, 0.72);
+    ui.jobAttachment = { name: file.name, dataUrl, isImage };
+    renderJobAttachmentPreview();
+  } catch (err) {
+    showToast("Kon nie lêer laai nie.", true);
+  }
+}
+
+async function handleEventAttachmentChange(input) {
+  const file = input.files?.[0];
+  if (!file) return;
+  const isImage = file.type.startsWith('image/');
+  try {
+    const dataUrl = await compressImageFile(file, 800, 0.72);
+    ui.eventAttachment = { name: file.name, dataUrl, isImage };
+    renderEventAttachmentPreview();
+  } catch (err) {
+    showToast("Kon nie lêer laai nie.", true);
+  }
+}
+
 
     function clearPaidAdAttachment() {
       ui.paidAdAttachment = { name: '', dataUrl: '', isImage: false };
