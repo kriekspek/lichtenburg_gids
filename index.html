@@ -4868,7 +4868,7 @@ function compressImageFile(file, maxWidth = 800, quality = 0.72) {
       ui.quickAttachment = { name: '', dataUrl: '', isImage: false };
       ui.p3aMode = 'classified_manage';
       ui.p3bTab = 'classifieds';
-      saveState(['classifieds']);
+      saveState(['classifieds', 'classifiedAuthors']);
       showToast(`Kleinadvertensie geplaas! PIN: ${pinDigits}`);
       navigate('3B', { p3bTab: 'classifieds' });
     }
