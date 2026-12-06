@@ -932,27 +932,31 @@
     const SUPABASE_URL = "https://woikminvmtwmvzlkoolc.supabase.co";
     const SUPABASE_KEY = "sb_publishable_Ln6E-ajT072sIXHh0JbksQ_7KG62Lvt";
 
-    function saveLocalState() {
-      try {
-        const snapshot = {
-          lang: state.lang,
-          selectedEmergCat: state.selectedEmergCat,
-          loggedInUserId: state.loggedInUserId,
-          loggedInClassifiedAuthor: state.loggedInClassifiedAuthor,
-          accounts: state.accounts,
-          fixedEmergency: state.fixedEmergency,
-          promos: state.promos,
-          pendingAds: state.pendingAds,
-          classifieds: state.classifieds,
-          classifiedAuthors: state.classifiedAuthors,
-          events: state.events,
-          jobs: state.jobs
-        };
-        localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(snapshot));
-      } catch (err) {
-        console.warn("Kon nie localStorage stoor nie (moontlik groot prent):", err);
-      }
-    }
+  function saveLocalState() {
+  const snapshot = {
+    lang: state.lang,
+    selectedEmergCat: state.selectedEmergCat,
+    loggedInUserId: state.loggedInUserId,
+    loggedInClassifiedAuthor: state.loggedInClassifiedAuthor,
+    accounts: state.accounts,
+    fixedEmergency: state.fixedEmergency,
+    promos: state.promos,
+    pendingAds: state.pendingAds,
+    classifieds: state.classifieds,
+    classifiedAuthors: state.classifiedAuthors,
+    events: state.events,
+    jobs: state.jobs
+  };
+  try {
+    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(snapshot));
+    return true;
+  } catch (err) {
+    console.error("localStorage vol:", err);
+    showToast("Waarskuwing: Stoorspasie vol — probeer 'n kleiner foto kies.", true);
+    return false;
+  }
+}
+
 
     function loadLocalState() {
       try {
