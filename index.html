@@ -6600,5 +6600,102 @@
       }
     });
   </script>
+  <script>
+(() => {
+  const SW_PATH = "./sw.js";
+  const INSTALL_BTN_ID = "install-btn";
+  const SHARE_BTN_ID = "share-btn";
+
+  let deferredInstallPrompt = null;
+
+  // 1. Service Worker (vereis vir PWA-installasie op Chrome/Android)
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register(SW_PATH).catch((err) => {
+        console.error("Service Worker kon nie registreer nie:", err);
+      });
+    });
+  }
+
+  // 2. Vang blaaier se installeer-prompt vas
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+
+    const installBtn = document.getElementById(INSTALL_BTN_ID);
+    if (installBtn) {
+      installBtn.hidden = false;
+      installBtn.style.display = "";
+    }
+  });
+
+  // Versteek knoppie sodra app reeds geïnstalleer is
+  window.addEventListener("appinstalled", () => {
+    deferredInstallPrompt = null;
+    const installBtn = document.getElementById(INSTALL_BTN_ID);
+    if (installBtn) installBtn.hidden = true;
+  });
+
+  // Installeer-funksie
+  async function installApp() {
+    if (!deferredInstallPrompt) return;
+    deferredInstallPrompt.prompt();
+    const { outcome } = await deferredInstallPrompt.userChoice;
+    if (outcome === "accepted") {
+      deferredInstallPrompt = null;
+      const installBtn = document.getElementById(INSTALL_BTN_ID);
+      if (installBtn) installBtn.hidden = true;
+    }
+  }
+
+  // Deel-funksie (Web Share API -> WhatsApp -> Kopieer skakel)
+  async function shareApp(customData = {}) {
+    const shareData = {
+      title: customData.title || document.title || "Lichtenburg Gids",
+      text: customData.text || "Kyk na die Lichtenburg & Omgewing Gemeenskapsgids:",
+      url: customData.url || window.location.href
+    };
+
+    if (navigator.share) {
+      try {
+        await navigator.share(shareData);
+        return;
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+      }
+    }
+
+    const message = `${shareData.text} ${shareData.url}`.trim();
+    const waUrl = `https://wa.me/?text=${encodeURIComponent(message)}`;
+    const opened = window.open(waUrl, "_blank", "noopener,noreferrer");
+
+    if (!opened && navigator.clipboard) {
+      try {
+        await navigator.clipboard.writeText(shareData.url);
+        alert("Skakel is gekopieer.");
+      } catch (_) {}
+    }
+  }
+
+  // Koppel knoppies as hulle op die bladsy bestaan
+  document.addEventListener("DOMContentLoaded", () => {
+    const installBtn = document.getElementById(INSTALL_BTN_ID);
+    const shareBtn = document.getElementById(SHARE_BTN_ID);
+
+    if (installBtn) {
+      installBtn.hidden = true;
+      installBtn.addEventListener("click", installApp);
+    }
+
+    if (shareBtn) {
+      shareBtn.addEventListener("click", () => shareApp());
+    }
+  });
+
+  // Maak beskikbaar vir inline onclick="" indien jy dit reeds so gebruik
+  window.installLichtenburgGids = installApp;
+  window.shareLichtenburgGids = shareApp;
+})();
+</script>
 </body>
 </html>
