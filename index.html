@@ -6663,13 +6663,73 @@
     }
   }
 
-  // Deel-funksie (Web Share API -> WhatsApp -> Kopieer skakel)
-  async function shareApp(customData = {}) {
-    const shareData = {
-      title: customData.title || document.title || "Lichtenburg Gids",
-      text: customData.text || "Kyk na die Lichtenburg & Omgewing Gemeenskapsgids:",
-      url: customData.url || window.location.href
-    };
+  // Deel-funksie (Web Share API -> WhatsApp -> Kopieer skakel);
+  function getSharePayload(customData = {}) {
+  return {
+    title: customData.title || document.title || "Lichtenburg & Omgewing Gids",
+    text:
+      customData.text ||
+      "Lichtenburg & Omgewing Gids — besighede, dienste, kleinadvertensies en noodnommers:",
+    url: customData.url || window.location.href
+  };
+}
+
+function shareWhatsApp(customData = {}) {
+  const payload = getSharePayload(customData);
+  const message = `${payload.text} ${payload.url}`.trim();
+  const waUrl = `https://wa.me/?text=${encodeURIComponent(message)}`;
+  window.open(waUrl, "_blank", "noopener,noreferrer");
+}
+
+async function copyShareLink(customData = {}) {
+  const payload = getSharePayload(customData);
+  const btn = document.getElementById("copy-btn");
+
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(payload.url);
+    } else {
+      const helper = document.createElement("textarea");
+      helper.value = payload.url;
+      helper.setAttribute("readonly", "");
+      helper.style.position = "fixed";
+      helper.style.opacity = "0";
+      document.body.appendChild(helper);
+      helper.select();
+      document.execCommand("copy");
+      document.body.removeChild(helper);
+    }
+
+    if (btn) {
+      const oldText = btn.textContent;
+      btn.textContent = "Copied!";
+      setTimeout(() => {
+        btn.textContent = oldText;
+      }, 1800);
+    }
+  } catch (_) {
+    shareWhatsApp(payload);
+  }
+}
+
+async function shareApp(customData = {}) {
+  const payload = getSharePayload(customData);
+
+  if (navigator.share) {
+    try {
+      await navigator.share(payload);
+      return;
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+    }
+  }
+
+  await copyShareLink(payload);
+}
+
+window.shareWhatsAppLichtenburgGids = shareWhatsApp;
+window.copyLichtenburgGidsLink = copyShareLink;
+
 
     if (navigator.share) {
       try {
