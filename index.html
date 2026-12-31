@@ -6731,28 +6731,6 @@ async function shareApp(customData = {}) {
 window.shareWhatsAppLichtenburgGids = shareWhatsApp;
 window.copyLichtenburgGidsLink = copyShareLink;
 
-
-    if (navigator.share) {
-      try {
-        await navigator.share(shareData);
-        return;
-      } catch (err) {
-        if (err && err.name === "AbortError") return;
-      }
-    }
-
-    const message = `${shareData.text} ${shareData.url}`.trim();
-    const waUrl = `https://wa.me/?text=${encodeURIComponent(message)}`;
-    const opened = window.open(waUrl, "_blank", "noopener,noreferrer");
-
-    if (!opened && navigator.clipboard) {
-      try {
-        await navigator.clipboard.writeText(shareData.url);
-        alert("Skakel is gekopieer.");
-      } catch (_) {}
-    }
-  }
-
   // Koppel knoppies as hulle op die bladsy bestaan
   document.addEventListener("DOMContentLoaded", () => {
     const installBtn = document.getElementById(INSTALL_BTN_ID);
